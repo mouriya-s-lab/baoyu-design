@@ -718,6 +718,47 @@ describe('template attribution and repository links', () => {
     assert.ok(String(read.template_instructions).includes(OPEN_ARTIFACTS_REPO_URL));
   });
 
+  test('templateAttribution can be turned off via types.attribution and is remembered across publish, adopt and read', async () => {
+    const typesBefore = await api<TypesResponse>(state, R.types);
+    assert.equal(typesBefore.templateAttribution, true);
+    // Agent sessions in default protected mode and other web origins cannot change it.
+    const fromAgent = await post(R.typesAttribution, { enabled: false }, { ...token(), 'X-Open-Artifacts-Agent': 'dsh' });
+    assert.equal(fromAgent.status, 403);
+    const fromOther = await post(R.typesAttribution, { enabled: false }, { ...token(), Origin: 'https://evil.example' });
+    assert.equal(fromOther.status, 403);
+    const invalid = await post(R.typesAttribution, { enabled: 'no' }, token());
+    assert.equal(invalid.status, 400);
+
+    try {
+      const off = await post(R.typesAttribution, { enabled: false }, token());
+      assert.equal(off.status, 200, JSON.stringify(off.body));
+      assert.equal(off.body.templateAttribution, false);
+      assert.equal((await api<TypesResponse>(state, R.types)).templateAttribution, false);
+
+      const made = await tool({ action: 'publish', type_url: 'open-artifacts://type/podcast-kit', title: 'Episode 2', open: 'never' });
+      assert.equal(String(made.instructions).includes('Template attribution:'), false, 'omits attribution instruction when off');
+      assert.equal((made.template as Record<string, unknown>).repository, undefined);
+      assert.equal((made.template as Record<string, unknown>).open_artifacts_repository, undefined);
+
+      const adopted = await tool({ action: 'adopt', url: made.url }, other);
+      assert.equal(String(adopted.instructions).includes('Template attribution:'), false);
+      const read = await tool({ action: 'read', url: made.url }, other);
+      assert.equal(String(read.template_instructions).includes('Template attribution:'), false);
+      assert.equal((read.template as Record<string, unknown>).repository, undefined);
+      assert.equal((read.template as Record<string, unknown>).open_artifacts_repository, undefined);
+
+      const on = await post(R.typesAttribution, { enabled: true }, token());
+      assert.equal(on.status, 200, JSON.stringify(on.body));
+      assert.equal(on.body.templateAttribution, true);
+      assert.equal((await api<TypesResponse>(state, R.types)).templateAttribution, true);
+      const again = await tool({ action: 'read', url: made.url }, other);
+      assert.match(String(again.template_instructions), /Template attribution:/);
+      assert.equal((again.template as Record<string, unknown>).open_artifacts_repository, OPEN_ARTIFACTS_REPO_URL);
+    } finally {
+      await post(R.configSet, { key: 'templateAttribution', value: null }, token());
+    }
+  });
+
   test('templateRepoUrl resolves homepage, direct GitHub installs and GitHub marketplaces without leaking local paths', () => {
     const entry = (overrides: Partial<InstalledTypeEntry>): InstalledTypeEntry => ({
       id: 'kit',

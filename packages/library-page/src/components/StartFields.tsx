@@ -12,13 +12,15 @@
  * (start-form.ts): React puts it in as text, never as HTML. A `source` input is one box: type or paste text or an
  * address, or drop files on it (or pick them); a `files` input takes files only. The files become part of the artifact.
  */
-import { useId, useRef, useState, type Dispatch, type DragEvent, type ReactNode, type SetStateAction } from 'react';
-import { isAutoOption, isAutoPrompt, START_FILE_LIMITS, TEMPLATE_LIMITS } from '@openartifactsai/protocol';
+import { useEffect, useId, useRef, useState, type Dispatch, type DragEvent, type ReactNode, type SetStateAction } from 'react';
+import { isAutoOption, isAutoPrompt, START_FILE_LIMITS, TEMPLATE_LIMITS, type TypesResponse } from '@openartifactsai/protocol';
+import { usePageEnv } from '../env.tsx';
 import { isKey, type Translate } from '../i18n.ts';
 import { isAutoLanguage, PROMPT_LANGUAGES, readPromptLanguage, rememberedLanguageOption, saveLanguageOption, savePromptLanguage, type PromptLanguage } from '../languages.ts';
 import { Icon, ICON } from '../look.tsx';
 import { baseLeftToAgent, fileSizeText, initialStartForm, selectStartPrompt, startFilesOf, startFormLayout, startFormProblems, type StartField, type StartFormState, type StartFormView, type StartProblem } from '../start-form.ts';
 import { baseName, startPromptText } from '../start-prompt.ts';
+import { readTemplateAttribution, saveTemplateAttribution } from '../template-attribution.ts';
 
 /** A start form's state: what is filled in, the prompt it makes, what keeps it from being sent, and whether the person has tried to send it. */
 export interface StartFormHandle {
@@ -34,6 +36,8 @@ export interface StartFormHandle {
   /** Whether More options is open. */
   more: boolean;
   setMore(open: boolean): void;
+  /** Turns Open Artifacts template attribution on or off, remembering the choice in this browser and daemon settings. */
+  setAttribution(enabled: boolean): void;
   /**
    * The person sends it: the problems show from now on, and when there are some the keyboard goes to the first field
    * that keeps it back (in `root`). Answers whether it may be sent.
@@ -41,21 +45,63 @@ export interface StartFormHandle {
   send(root: HTMLElement | null): boolean;
 }
 
-/** `view`'s form as it opens: its defaults, in the language this browser remembers (for this template, or for prompts). */
-function openedForm(view: StartFormView, url: string): StartFormState {
+/** `view`'s form as it opens: its defaults, in the language and template attribution choice this browser remembers. */
+function openedForm(view: StartFormView, url: string, initial?: StartFormState | null): StartFormState {
+  const attribution = view.bases.length > 0 ? (initial?.attribution ?? readTemplateAttribution()) : undefined;
+  if (initial) return attribution === false ? { ...initial, attribution: false } : initial;
   const state = initialStartForm(view);
+  const base = attribution === false ? { ...state, attribution: false } : state;
   const own = startFormLayout(view).language;
-  if (!own) return { ...state, language: readPromptLanguage() };
+  if (!own) return { ...base, language: readPromptLanguage() };
   const option = rememberedLanguageOption(url, own.options ?? []);
-  return option === null ? state : { ...state, values: { ...state.values, [own.id]: option } };
+  return option === null ? base : { ...base, values: { ...base.values, [own.id]: option } };
 }
 
 /** The state of the form of `view`, a template at `url`, opened with `initial` when given (else as {@link openedForm}). */
 export function useStartForm(view: StartFormView, url: string, t: Translate, initial?: StartFormState | null): StartFormHandle {
-  const [state, setState] = useState<StartFormState>(() => initial ?? openedForm(view, url));
+  const { settings } = usePageEnv();
+  const [state, setState] = useState<StartFormState>(() => openedForm(view, url, initial));
   // Problems show once the person has tried to start: not while they are still filling the form in.
   const [tried, setTried] = useState(false);
   const [more, setMore] = useState(false);
+  const touchedAttribution = useRef(false);
+  const isTemplate = view.bases.length > 0;
+  useEffect(() => {
+    if (!isTemplate || !settings || initial?.attribution !== undefined) return;
+    let cancelled = false;
+    void settings
+      .call<TypesResponse>('types')
+      .then((data) => {
+        if (cancelled || touchedAttribution.current || typeof data?.templateAttribution !== 'boolean') return;
+        const enabled = data.templateAttribution;
+        saveTemplateAttribution(enabled);
+        setState((current) => {
+          if (enabled) {
+            if (current.attribution === undefined) return current;
+            const { attribution: _, ...rest } = current;
+            return rest;
+          }
+          return current.attribution === false ? current : { ...current, attribution: false };
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [isTemplate, settings, initial?.attribution]);
+  const setAttribution = (enabled: boolean) => {
+    touchedAttribution.current = true;
+    saveTemplateAttribution(enabled);
+    setState((current) => {
+      if (enabled) {
+        if (current.attribution === undefined) return current;
+        const { attribution: _, ...rest } = current;
+        return rest;
+      }
+      return { ...current, attribution: false };
+    });
+    if (settings) void settings.call('types.attribution', { body: { enabled } }).catch(() => undefined);
+  };
   const problems = startFormProblems(view, state);
   return {
     view,
@@ -67,6 +113,7 @@ export function useStartForm(view: StartFormView, url: string, t: Translate, ini
     tried,
     more,
     setMore,
+    setAttribution,
     send(root) {
       setTried(true);
       const { main, language, more: rest } = startFormLayout(view);
@@ -96,7 +143,8 @@ function moreText(t: Translate, view: StartFormView, state: StartFormState): str
     return state.files[field.id]?.length ? `${field.label}${t('start.colon')}${state.files[field.id]!.map((file) => file.name).join(', ')}` : field.label;
   });
   const base = state.base ? baseName(t, state.base) : baseLeftToAgent(view, state.prompt) ? t('start.baseAuto') : '';
-  return [layout.base === 'more' && base ? `${t('start.base')}${t('start.colon')}${base}` : '', ...said].filter(Boolean).join(' · ');
+  const attribution = view.bases.length > 0 && state.attribution === false ? t('start.attributionOff') : '';
+  return [layout.base === 'more' && base ? `${t('start.base')}${t('start.colon')}${base}` : '', ...said, attribution].filter(Boolean).join(' · ');
 }
 
 /** The form's controls, and at their end, closed, the prompt they make. `hint`: what Copy and Start do with it; `copy`: its own Copy button, when the frame has none. */
@@ -139,7 +187,8 @@ export function StartFields({ form, t, hint, copy }: { form: StartFormHandle; t:
       </select>
     </div>
   );
-  const more = layout.more.length > 0 || layout.base === 'more';
+  const showAttribution = view.bases.length > 0;
+  const more = layout.more.length > 0 || layout.base === 'more' || showAttribution;
   const note = (
     <div className="oa-start-field">
       <label className="oa-field-label" htmlFor={`${id}-note`}>
@@ -225,6 +274,21 @@ export function StartFields({ form, t, hint, copy }: { form: StartFormHandle; t:
           </summary>
           {layout.base === 'more' && base}
           {layout.more.map((field) => show(field))}
+          {showAttribution && (
+            <div className="oa-start-field" data-field="template-attribution">
+              <label className="oa-start-check">
+                <input
+                  type="checkbox"
+                  id={`${id}-attribution`}
+                  data-testid="start-attribution"
+                  checked={state.attribution !== false}
+                  onChange={(event) => form.setAttribution(event.target.checked)}
+                />
+                <span>{t('start.attributionLabel')}</span>
+              </label>
+              <p className="oa-start-help">{t('start.attributionHelp')}</p>
+            </div>
+          )}
         </details>
       )}
       <details className="oa-start-more oa-start-preview" data-testid="start-prompt" data-no-autofocus="true">

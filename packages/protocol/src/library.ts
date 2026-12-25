@@ -481,6 +481,8 @@ export interface TypesResponse {
    * home workspace), each with whether its project is trusted: the home page lists them so the person can trust one.
    */
   projects?: TypesProject[];
+  /** Whether templates include Open Artifacts attribution in artifact metadata (`settings.templateAttribution !== false`). */
+  templateAttribution?: boolean;
 }
 
 /** One project folder's types, as {@link TypesResponse.projects} lists them. */
@@ -1090,6 +1092,8 @@ export const LIBRARY_ROUTES = {
   typesEnable: 'types.enable',
   typesDisable: 'types.disable',
   typesTrust: 'types.trust',
+  /** `{ enabled: boolean }`: whether templates instruct agents to add template attribution in artifact metadata. */
+  typesAttribution: 'types.attribution',
   /**
    * Type packages (`type-package.ts`). `types.preview`: a package's bytes (`Content-Type: application/octet-stream`,
    * `?name=`) or `{ url }`, read and checked and kept by sha256: {@link TypePackagePreview}. `types.install`:

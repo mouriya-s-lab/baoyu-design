@@ -191,7 +191,9 @@ open-artifacts config [list] [--workspace <dir>] [--harness <name>]   the settin
 open-artifacts config get <key> [--workspace <dir>]   one value in effect
 open-artifacts config set <key> <value> [--project | --local]   set artifactsLocation (home | workspace), artifactsDir,
                                                      homeWorkspace, serverPort, agentAccess (protected|sharing|full),
-                                                     statistics (on | off), share.endpoint (the share service's
+                                                     statistics (on | off), templateAttribution (on | off: credit
+                                                     Open Artifacts and the template in artifact metadata),
+                                                     share.endpoint (the share service's
                                                      https address), share.enabled (true | false: sharing to the web
                                                      at all), orca.wakeIdleAgents (auto | on | off: type a line to wake
                                                      an idle agent in an Orca terminal) or orca.wakeLine (that line)

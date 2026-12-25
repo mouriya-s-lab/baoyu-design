@@ -3146,6 +3146,9 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     if (personOnly.includes(name) && this.agentDenied(req, 'type-enable')) {
       return 'Turning a type on or off and trusting a project are for the person to decide: they run it in their own terminal, or use the Types tab of the home page.';
     }
+    if (name === LIBRARY_ROUTES.typesAttribution && this.agentDenied(req, 'config-set')) {
+      return 'Changing template attribution is for the person to decide: they use Settings → Types or More options on the home page, or run open-artifacts config set templateAttribution in their own terminal.';
+    }
     const sites: string[] = [LIBRARY_ROUTES.typesPublish, LIBRARY_ROUTES.typesUnpublish];
     if (sites.includes(name) && this.agentDenied(req, 'type-publish')) {
       return 'Publishing a type to a site and taking it off are for the person to decide: they run open-artifacts types publish | unpublish in their own terminal.';
@@ -3331,6 +3334,13 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         this.log(`audit: ${trusted ? 'trusted' : 'stopped trusting'} the project ${String(body.dir)}, asked by ${this.askedBy(req, name)}`);
         changed();
         return sendJson(res, 200, out);
+      }
+      case R.typesAttribution: {
+        if (typeof body.enabled !== 'boolean') throw new OpenArtifactsError('invalid_argument', 'enabled: true or false.');
+        saveSettings({ templateAttribution: body.enabled });
+        this.log(`audit: turned template attribution ${body.enabled ? 'on' : 'off'}, asked by ${this.askedBy(req, name)}`);
+        changed();
+        return sendJson(res, 200, { ok: true, templateAttribution: body.enabled });
       }
       case R.typesInstall:
       case R.typesUpdate: {
@@ -5210,6 +5220,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
           roots: this.types.roots(workspace).map((r) => ({ scope: r.scope, dir: r.root })),
           types: this.types.list(workspace, { includeShadowed: true }).map((t) => this.typeView(t, lookup)),
           projects: this.projectTypes(workspace),
+          templateAttribution: this.settings.templateAttribution !== false,
         };
         return sendJson(res, 200, answer);
       }
@@ -5272,6 +5283,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
       case R.typesEnable:
       case R.typesDisable:
       case R.typesTrust:
+      case R.typesAttribution:
       case R.typesPreview:
       case R.typesPack:
       case R.typesInstall:
@@ -5422,6 +5434,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         this.settings = loadSettings(this.preset);
         // Set to on in the person's own terminal is being told; by an agent they gave full access, it is not.
         if (done.key === 'statistics') this.statistics.settingChanged(done.value === true && !req.headers['x-open-artifacts-agent'] ? 'terminal' : null);
+        if (done.key === 'templateAttribution') this.broadcast({ type: 'types/changed' });
         this.log(`audit: ${done.value === null ? 'removed' : 'set'} ${done.key}${done.value === null ? '' : ` = ${JSON.stringify(done.value)}`} in ${done.file}${done.scope === 'local' ? ` (for ${done.project})` : ''}, asked by ${this.askedBy(req, name)}`);
         return sendJson(res, 200, done);
       }

@@ -98,6 +98,7 @@ export function startPromptText(t: Translate, view: StartFormView, state: StartF
     else field(layout.language);
   } else put(t('start.language'), state.language ? t('start.languageAll', { language: PROMPT_LANGUAGES[state.language] }) : t('start.languageRule'));
   for (const f of layout.more) field(f);
+  if (view.bases.length > 0 && state.attribution === false) put(t('start.attribution'), t('start.attributionOmit'));
   if (!layout.bare) say(t('start.also'), NOTE_TAG, note);
   const problems = startFormProblems(view, state);
   const missing = view.fields.filter((f) => problems[f.id] === 'start.needed').map((f) => f.label);

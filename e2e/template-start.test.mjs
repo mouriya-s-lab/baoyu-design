@@ -583,4 +583,52 @@ describe('starting from a template on the home page', { skip: skip() }, () => {
       await page.close();
     }
   });
+
+  it('template attribution can be turned off in More options, is remembered across templates and reloads, and stays in sync with Settings → Types', T, async () => {
+    const openUse = USE.replace('talk-brief', 'open-brief');
+    const typesState = async () => (await (await fetch(`${ctx.daemon.origin}/api/open-artifacts.types`, { headers: { Authorization: `Bearer ${ctx.daemon.token}` } })).json()).templateAttribution;
+    const page = await loadHome();
+    try {
+      assert.equal(await typesState(), true);
+      await clickOn(page, USE);
+      assert.ok(await page.waitFor("!!document.querySelector('[data-testid=start-dialog] form.oa-start')", 10000));
+      await clickOn(page, '[data-testid=start-more] > summary');
+      assert.ok(await page.waitFor("document.querySelector('[data-testid=start-attribution]')?.checked === true", 5000), 'checked by default');
+      await clickOn(page, '[data-testid=start-attribution]');
+      assert.ok(await page.waitFor("document.querySelector('[data-testid=start-attribution]')?.checked === false", 5000));
+      assert.ok(await until(async () => (await typesState()) === false, 5000), 'persisted to daemon settings');
+      assert.equal(await page.evaluate("localStorage.getItem('open-artifacts.template-prompt.attribution')"), 'false');
+      assert.match(await page.evaluate("document.querySelector('[data-testid=start-prompt-text]').textContent"), /- Template attribution: Do not include template attribution or repository links in metadata/);
+      // Closing More options shows the off state in the collapsed summary.
+      await clickOn(page, '[data-testid=start-more] > summary');
+      assert.match(await page.evaluate("document.querySelector('[data-testid=start-more-now]').textContent"), /No template attribution/);
+    } finally {
+      await page.close();
+    }
+    // Reloading in a fresh page remembers the off choice for another template and in Settings → Types.
+    const page2 = await loadHome();
+    try {
+      assert.ok(await page2.waitFor(`!!document.querySelector('${openUse}')`, 10000));
+      await clickOn(page2, openUse);
+      assert.ok(await page2.waitFor("!!document.querySelector('[data-testid=start-dialog] form.oa-start')", 10000));
+      assert.match(await page2.evaluate("document.querySelector('[data-testid=start-more-now]').textContent"), /No template attribution/);
+      await clickOn(page2, '[data-testid=start-more] > summary');
+      assert.equal(await page2.evaluate("document.querySelector('[data-testid=start-attribution]').checked"), false, 'still off on another template');
+      await page2.evaluate("document.querySelector('[data-testid=start-dialog] .oa-dialog-close, [data-testid=start-dialog] button[aria-label=\"Close\"]')?.click()");
+      // Settings → Types shows the switch off; turning it back on persists and restores the default.
+      await page2.evaluate("location.hash = '#settings/types'");
+      assert.ok(await page2.waitFor("document.querySelector('[data-testid=template-attribution-switch]')?.getAttribute('aria-checked') === 'false'", 10000));
+      await clickOn(page2, '[data-testid=template-attribution-switch]');
+      assert.ok(await page2.waitFor("document.querySelector('[data-testid=template-attribution-switch]')?.getAttribute('aria-checked') === 'true'", 5000));
+      assert.ok(await until(async () => (await typesState()) === true, 5000), 're-enabled in daemon settings');
+      assert.deepEqual(page2.problems.filter((p) => !IGNORE.some((re) => re.test(p))), []);
+    } finally {
+      await fetch(`${ctx.daemon.origin}/api/open-artifacts.config.set`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ctx.daemon.token}` },
+        body: JSON.stringify({ key: 'templateAttribution', value: null }),
+      }).catch(() => {});
+      await page2.close();
+    }
+  });
 });

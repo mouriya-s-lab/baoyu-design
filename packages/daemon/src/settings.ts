@@ -45,6 +45,7 @@ export function loadSettings(preset: Pick<CloudPreset, 'publish'> = {}): OpenArt
     // Written on the pages the daemon serves: a value nothing knows is as if unset.
     language: uiLanguageOf(saved.language),
     statistics: statisticsOf(saved.statistics),
+    templateAttribution: templateAttributionOf(saved.templateAttribution),
     typeRoots: { ...DEFAULT_SETTINGS.typeRoots, ...(saved.typeRoots ?? {}) },
     wake: { ...DEFAULT_SETTINGS.wake, ...(saved.wake ?? {}) },
   };
@@ -92,6 +93,17 @@ export function loadSettings(preset: Pick<CloudPreset, 'publish'> = {}): OpenArt
 function statisticsOf(value: unknown): boolean | undefined {
   if (value === undefined || value === null) return undefined;
   return value === true || (typeof value === 'string' && /^\s*(true|on)\s*$/i.test(value));
+}
+
+/** `templateAttribution` as saved: unset stays unset (default on); `false`/`off` turns it off, `true`/`on` turns it on. */
+function templateAttributionOf(value: unknown): boolean | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    if (/^\s*(true|on)\s*$/i.test(value)) return true;
+    if (/^\s*(false|off)\s*$/i.test(value)) return false;
+  }
+  return undefined;
 }
 
 /** Changes `cloud` in the saved file: a value sets its key, `null` removes it (the default or the preset applies again). */

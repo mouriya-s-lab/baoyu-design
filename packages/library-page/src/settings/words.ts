@@ -455,6 +455,10 @@ export const SETTINGS_ZH = {
   settingsUsageByArtifact: '各作品',
   settingsTypes: '类型',
   settingsTypesSub: '能做哪些作品：每种类型从哪里来、哪些开着，以及安装和新建类型。',
+  templateAttributionGroup: '模板',
+  templateAttribution: '在元信息中注明 Open Artifacts 模板与开源链接',
+  templateAttributionHint: '开启后，用模板生成作品时会在元信息或署名行里注明所用的 Open Artifacts 模板和开源仓库链接。关闭后会记住，对后续所有模板生效。',
+  couldNotSaveTemplateAttribution: '没能保存模板归属设置：{error}',
   settingsLanguage: '语言',
   settingsLanguageSub: '首页、工具栏和编辑器里显示的语言。',
   // The anonymous statistics: Settings → Statistics, and the home page's one-time notice (statistics.tsx).
@@ -1196,6 +1200,10 @@ export const SETTINGS_EN: Record<SettingsKey, string> = {
   settingsUsageByArtifact: 'By artifact',
   settingsTypes: 'Types',
   settingsTypesSub: 'The kinds of artifact you can make: where each comes from, which are on, and installing or making one.',
+  templateAttributionGroup: 'Templates',
+  templateAttribution: 'Include Open Artifacts template attribution',
+  templateAttributionHint: 'When on, artifacts made with a template note Open Artifacts, the template used, and their open-source repository links in their metadata or credit line. Turning it off is remembered for all templates.',
+  couldNotSaveTemplateAttribution: 'Could not save the template attribution setting: {error}',
   settingsLanguage: 'Language',
   settingsLanguageSub: 'The language of the home page, the toolbar and the editors.',
   // The anonymous statistics: Settings → Statistics, and the home page's one-time notice (statistics.tsx).

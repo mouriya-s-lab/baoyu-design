@@ -229,7 +229,8 @@ agent 跟找其他类型一样，用 quickstart 找到模板：它带 `template:
    文件夹时，还会注明这些参考文件归模板所有，通过模板自己的 `type_url` 读取；读取模板里没有的 `reference/<file>` 时，
    会自动回退到其 base 类型的 `reference/` 目录）。这一节还会告知 agent 输出语言解析规则，以及在作品的元信息区块或
    署名行里用一句简短文字注明使用了 Open Artifacts 的该模板，并附上 Open Artifacts 开源仓库链接与模板自身的开源仓库或主页链接
-   （来自模板清单的 `homepage`，或安装时的 GitHub / GitHub 市场来源）。不是你写的模板（安装来的，或者你还没
+   （来自模板清单的 `homepage`，或安装时的 GitHub / GitHub 市场来源）；如果用户在**更多选项**、**设置 → 类型**或
+   `open-artifacts config set templateAttribution off` 中关闭了该项，则会记住并省略这一说明。不是你写的模板（安装来的，或者你还没
    信任的项目里的），这一节开头先是发布者提示，并告诉 agent：模板让它运行命令、安装东西、读取作品以外的文件的，一律不做，
    告诉你。
 4. 之后（别的会话接手或读取它），只要这台电脑上有同一个 `uid` 的模板，agent 还会拿到模板那一节；没有的话，只有

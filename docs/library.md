@@ -77,7 +77,9 @@ form as you fill it in, and leaves files behind: attach them in the chat.
 **On the right is what it takes to start:** your material (paste a link or text, or drop files), **What to make** when
 the template offers several (defaulting to **Auto** so the agent decides unless you pick one), the **Language**, and
 **Anything else** for what you want in your own words. Optional choices wait under **More options** (defaulting to
-**Auto** unless you pin one down). **What the agent is given**, closed, is one prompt carrying only what you filled in
+**Auto** unless you pin one down), alongside the remembered **Include Open Artifacts template attribution and repo links**
+toggle (synced with **Settings → Types** and `templateAttribution` in `settings.json`; unchecking it remembers the
+preference across templates and conversations, and adds an omit line to copied prompts). **What the agent is given**, closed, is one prompt carrying only what you filled in
 or selected—options left on **Auto** are omitted so the agent judges for itself. It changes as you type, and the agent
 gets exactly that text.
 

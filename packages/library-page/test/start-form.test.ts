@@ -15,6 +15,7 @@ import { en, fill, zh, type Key, type Translate } from '../src/i18n.ts';
 import { isAutoLanguage, languageCode, readPromptLanguage, rememberedLanguageOption, saveLanguageOption, savePromptLanguage } from '../src/languages.ts';
 import { baseLeftToAgent, carryStartForm, initialStartForm, languageFieldOf, needsStartForm, selectStartPrompt, startFilesOf, startFormLayout, startFormProblems, startFormView, startRequestOf, type StartFormState } from '../src/start-form.ts';
 import { startPromptText } from '../src/start-prompt.ts';
+import { ATTRIBUTION_KEY, readTemplateAttribution, saveTemplateAttribution } from '../src/template-attribution.ts';
 import { createPageStore, type PageHost } from '../src/store.ts';
 
 const i18n: ManifestI18n = {
@@ -383,6 +384,35 @@ describe('the prompt a start form makes', () => {
     const lines = (note: string) => startPromptText(words(en), view, { ...initialStartForm(view), language: 'en', note }, url).split('\n').slice(2);
     assert.deepEqual(lines('A poster'), ['- What to make: A poster', '- Language: English, for the entire artifact and your reply']);
     assert.deepEqual(lines(''), ['- Language: English, for the entire artifact and your reply', '- Not given yet, ask me first: What to make']);
+  });
+
+  it('template attribution can be turned off, is remembered in storage, and adds an omit line to template prompts only', () => {
+    const kept = new Map<string, string>();
+    const storage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) };
+    assert.equal(readTemplateAttribution(storage), true);
+    saveTemplateAttribution(false, storage);
+    assert.equal(kept.get(ATTRIBUTION_KEY), 'false');
+    assert.equal(readTemplateAttribution(storage), false);
+    saveTemplateAttribution(true, storage);
+    assert.equal(kept.has(ATTRIBUTION_KEY), false);
+    assert.equal(readTemplateAttribution(storage), true);
+    const broken = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('full'); }, removeItem: () => { throw new Error('full'); } };
+    assert.equal(readTemplateAttribution(broken), true);
+    saveTemplateAttribution(false, broken);
+
+    const view = startFormView(tile, 'en');
+    const zhView = startFormView(tile, 'zh-CN');
+    const url = 'open-artifacts://type/talk-kit';
+    const onPrompt = startPromptText(words(en), view, initialStartForm(view), url);
+    assert.equal(onPrompt.includes('Template attribution'), false, 'default on adds no extra line');
+    const offState: StartFormState = { ...initialStartForm(view), attribution: false };
+    assert.match(startPromptText(words(en), view, offState, url), /^- Template attribution: Do not include template attribution or repository links in metadata$/m);
+    assert.match(startPromptText(words(zh), zhView, { ...initialStartForm(zhView), attribution: false }, url), /^- 模板归属：不要在作品元信息中添加模板来源与开源仓库链接$/m);
+    assert.equal(carryStartForm(view, offState, view).attribution, false);
+    assert.equal(carryStartForm(view, initialStartForm(view), view).attribution, undefined);
+    // A custom type with no base (not a template) does not emit the template attribution line.
+    const customView = startFormView({ id: 'board', title: 'Board', description: '', inputs: [{ id: 'topic', label: 'Topic', type: 'text' }] }, 'en');
+    assert.equal(startPromptText(words(en), customView, { ...initialStartForm(customView), attribution: false }, 'open-artifacts://type/board').includes('Template attribution'), false);
   });
 
   it('a default the person cleared is said, and braces in what they typed stay as typed', () => {

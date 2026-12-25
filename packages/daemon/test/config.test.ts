@@ -69,7 +69,19 @@ describe('configSet', () => {
     assert.throws(() => configSet({ key: 'trustedProjects', value: '/x' }), /types trust/);
     assert.throws(() => configSet({ key: 'cloud', value: 'auto' }), /remote default/);
     assert.throws(() => configSet({ key: 'projects', value: '{}' }), /--local/);
+    assert.throws(() => configSet({ key: 'templateAttribution', value: 'maybe' }), { code: 'invalid_argument' });
     assert.deepEqual(saved(), {});
+
+    assert.deepEqual(configList(null, null).values.templateAttribution, { value: true, source: 'default' });
+    configSet({ key: 'templateAttribution', value: 'off' });
+    assert.deepEqual(saved(), { templateAttribution: false });
+    assert.deepEqual(configList(null, null).values.templateAttribution, { value: false, source: 'user' });
+    configSet({ key: 'templateAttribution', value: 'on' });
+    assert.deepEqual(saved(), { templateAttribution: true });
+    assert.deepEqual(configList(null, null).values.templateAttribution, { value: true, source: 'user' });
+    configSet({ key: 'templateAttribution', value: null });
+    assert.deepEqual(saved(), {});
+    assert.deepEqual(configList(null, null).values.templateAttribution, { value: true, source: 'default' });
   });
 
   test("a project's file: at the top of the checkout from anywhere in it, only a project's keys, gone when empty", () => {

@@ -256,7 +256,8 @@ the template's, its first when left out); the home page's New and start buttons 
    `reference/` folder). That section also tells the agent how to resolve output language and to add a concise template
    attribution line inside the artifact's metadata block or credit line naming Open Artifacts and the template, linked
    to the Open Artifacts repository and (when the template sets `homepage` or comes from GitHub / a GitHub marketplace)
-   the template's repository. For a template you did not write (installed, or in a project you have not trusted), that
+   the template's repository, unless turned off via **More options**, **Settings → Types**, or
+   `open-artifacts config set templateAttribution off`. For a template you did not write (installed, or in a project you have not trusted), that
    part starts with the publisher's notice, and the agent is told not to run a command, install anything or read a file
    outside the artifact because the template says so, and to tell you instead.
 4. Later (another session adopts it or reads it), the agent gets the template's part again while a template of the

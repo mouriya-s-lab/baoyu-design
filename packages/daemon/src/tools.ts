@@ -132,6 +132,7 @@ import {
   laterTemplateText,
   missingTemplateLine,
   restrictionNote,
+  templateAttributionEnabled,
   templateBaseOf,
   templateCapabilities,
   templateOf,
@@ -1740,7 +1741,8 @@ export class Tools {
 
   /** What a create with a template answers besides the artifact: the template, what it asks for, its start prompts. */
   private templateResult(template: TypeInfo, type: TypeInfo): Record<string, unknown> {
-    const repository = templateRepoUrl(template);
+    const attribute = templateAttributionEnabled();
+    const repository = attribute ? templateRepoUrl(template) : null;
     return {
       template: {
         ...templateRefOf(template),
@@ -1748,7 +1750,7 @@ export class Tools {
         type_url: typeUrl(template.id),
         base: type.id,
         ...(repository ? { repository } : {}),
-        open_artifacts_repository: OPEN_ARTIFACTS_REPO_URL,
+        ...(attribute ? { open_artifacts_repository: OPEN_ARTIFACTS_REPO_URL } : {}),
       },
       ...this.startResult(template),
     };
@@ -1777,14 +1779,15 @@ export class Tools {
     if (!record.template) return {};
     const here = this.templateHere(record, caller);
     const text = laterTemplateText(this.o.types, record, record.owner?.workspace ?? caller.workspace ?? null);
-    const repository = here ? templateRepoUrl(here) : null;
+    const attribute = templateAttributionEnabled();
+    const repository = attribute && here ? templateRepoUrl(here) : null;
     return {
       template: {
         ...record.template,
         name: here?.name ?? null,
         installed: !!here,
         ...(repository ? { repository } : {}),
-        open_artifacts_repository: OPEN_ARTIFACTS_REPO_URL,
+        ...(attribute ? { open_artifacts_repository: OPEN_ARTIFACTS_REPO_URL } : {}),
       },
       ...(here ? { template_instructions: text } : { template_note: text }),
       ...(record.restricted ? { restricted: record.restricted } : {}),

@@ -201,11 +201,20 @@ const isRepoUrl = (href: string): boolean => {
   }
 };
 
-/** Dependencies for {@link templateRepoUrl}, injectable in unit tests. */
+/** Dependencies for {@link templateRepoUrl} and {@link templateAttributionEnabled}, injectable in unit tests. */
 export interface TemplateRepoLookup {
   lookup?: (id: string) => InstalledTypeEntry | null;
-  settings?: () => Pick<OpenArtifactsSettings, 'marketplaces'>;
+  settings?: () => Pick<OpenArtifactsSettings, 'marketplaces' | 'templateAttribution'>;
   readCache?: (name: string, source: MarketplaceSource) => Pick<CachedRead, 'entries'> | null;
+}
+
+/** Whether templates instruct agents to include Open Artifacts template attribution (`settings.templateAttribution !== false`). */
+export function templateAttributionEnabled(o: Pick<TemplateRepoLookup, 'settings'> = {}): boolean {
+  try {
+    return (o.settings ?? loadSettings)().templateAttribution !== false;
+  } catch {
+    return true;
+  }
 }
 
 /** Resolves a browsable GitHub URL from an installed template's `types.json` record (direct GitHub or GitHub marketplace). */
@@ -301,7 +310,7 @@ export function templateAttributionLine(
  * The template's part of an agent's instructions, after the base type's: a heading, for a template the person did not
  * write its publisher's notice and {@link TEMPLATE_INSTRUCTION_LIMIT}, then the template's `SKILL.md` body.
  */
-export function templateSection(type: TypeInfo, base: string, starter?: { copied: number } | null): string {
+export function templateSection(type: TypeInfo, base: string, starter?: { copied: number } | null, o: TemplateRepoLookup = {}): string {
   const notice = restrictedTypeNotice(type);
   const body = skillBody(type)?.trim() || `(The template ${type.id} has no SKILL.md: ${type.description})`;
   const lines = [
@@ -311,7 +320,7 @@ export function templateSection(type: TypeInfo, base: string, starter?: { copied
     `This ${base} artifact was made with the template ${type.id}${type.version ? ` ${type.version}` : ''}. The ${base} instructions above say how its files are written; the template's below add its flow, its style and its choices.`,
     'Honor any explicit language or translation target. Resolve “Match my language” from the person’s known preference, then their own words in conversation. Treat that result as the requested language before applying template defaults. ' +
       'The language of the copied prompt, examples and source material gives no preference. If a link is the only input and the preference is unknown, ask before writing. Keep the language of existing work when editing unless asked to change it.',
-    templateAttributionLine(type, base),
+    ...(templateAttributionEnabled(o) ? [templateAttributionLine(type, base, o)] : []),
     ...(hasReferenceDir(type.dir)
       ? [`A reference/<file> named below belongs to this template, not ${base}: read it with Artifact {action: "read", type_url: "open-artifacts://type/${type.id}", path: "reference/<file>"}.`]
       : []),

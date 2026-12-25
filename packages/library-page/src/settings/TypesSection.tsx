@@ -7,10 +7,11 @@
  * sentence, for an agent: gallery/MakeTemplate.tsx) for a template.
  */
 import type { TypesProject, TypesResponse, TypeView } from '@openartifactsai/protocol';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Dialog } from '../components/Dialog.tsx';
 import { Icon, ICON, TypeIcon, typeStyle } from '../look.tsx';
 import { usePage } from '../store.ts';
+import { saveTemplateAttribution } from '../template-attribution.ts';
 import { SettingsButton, SettingsGroup, SettingsNote, SettingsRow, SettingsSwitch } from './primitives.tsx';
 import { ConnectedSiteTypes, useSites } from './SiteTypes.tsx';
 import { errorText, Loading, Tag, useRead, useSettings } from './shared.tsx';
@@ -144,8 +145,28 @@ export function TypesSection({ canCreate, gallery = false }: { canCreate: boolea
   // New type: its form, or "Make a template" (a sentence for an agent), which the form offers.
   const [making, setMaking] = useState<'form' | 'describe' | null>(null);
   const [uninstalling, setUninstalling] = useState<TypeView | null>(null);
+  const [savingAttribution, setSavingAttribution] = useState(false);
   const [said, setSaid] = useState<Said>(null);
   const exporter = useTypeExport(setSaid);
+
+  const templateAttribution = types.data?.templateAttribution;
+  useEffect(() => {
+    if (typeof templateAttribution === 'boolean') saveTemplateAttribution(templateAttribution);
+  }, [templateAttribution]);
+
+  const toggleAttribution = async (enabled: boolean) => {
+    if (savingAttribution) return;
+    setSavingAttribution(true);
+    setSaid(null);
+    try {
+      await api.call('types.attribution', { body: { enabled } });
+      saveTemplateAttribution(enabled);
+      types.again();
+    } catch (failure) {
+      setSaid({ tone: 'danger', text: t('couldNotSaveTemplateAttribution', { error: errorText(failure) }) });
+    }
+    setSavingAttribution(false);
+  };
 
   /** Runs a write, reads the list again, and says how it went (only a failure, unless `done` words it). */
   const act = async (route: Parameters<typeof api.call>[0], body: unknown, failed: 'couldNotToggleType' | 'couldNotTrust' | 'couldNotUninstall', done?: string) => {
@@ -191,6 +212,19 @@ export function TypesSection({ canCreate, gallery = false }: { canCreate: boolea
         <SettingsNote tone={said.tone} {...(said.tone === 'success' ? { role: 'status' } : {})}>
           {said.text}
         </SettingsNote>
+      )}
+      {typeof list.templateAttribution === 'boolean' && (
+        <SettingsGroup title={t('templateAttributionGroup')}>
+          <SettingsRow label={t('templateAttribution')} labelId="oa-template-attribution" hint={t('templateAttributionHint')}>
+            <SettingsSwitch
+              checked={list.templateAttribution}
+              disabled={savingAttribution}
+              aria-labelledby="oa-template-attribution"
+              data-testid="template-attribution-switch"
+              onChange={(on) => void toggleAttribution(on)}
+            />
+          </SettingsRow>
+        </SettingsGroup>
       )}
       <SettingsGroup
         title={t('typesHere')}

@@ -183,6 +183,12 @@ export interface OpenArtifactsSettings {
    */
   statistics?: boolean;
   /**
+   * Whether templates instruct agents to include a concise template attribution line (naming Open Artifacts, the
+   * template used, and their open-source repository links) inside the artifact's metadata block or credit line.
+   * Unset (and `true`): on. `false`: off across all templates.
+   */
+  templateAttribution?: boolean;
+  /**
    * Sharing to the web (the share service, `share.ts`): where, and whether at all. Read where {@link sharing} does
    * not set the same thing (`sharingOf`); a change is written to {@link sharing}.
    */

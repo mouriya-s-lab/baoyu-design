@@ -1693,11 +1693,17 @@ when its controller is released, another replaces it or the page reloads.
   (`packages/daemon/src/templates.ts`). In the instructions for the agent, `templateSection` explains how to interpret
   “Match my language” using the person's preferences and conversation, including when the prompt contains only a link
   after the generated text. Edits preserve the existing language unless the person requests a change. `templateSection`
-  also appends `templateAttributionLine`, instructing the agent to credit Open Artifacts (`OPEN_ARTIFACTS_REPO_URL`) and
-  the template (with its localized names from `i18n` and its resolved `templateRepoUrl` from `homepage`, direct GitHub
-  installs, or GitHub marketplace sources, never leaking local paths) inside the artifact's metadata block or credit
-  line unless the person asks to omit or removes it; `templateResult` and `templateReadFields` expose
-  `open_artifacts_repository` and `repository` (when resolved) on `template`.
+  also appends `templateAttributionLine` when `templateAttributionEnabled` (`settings.templateAttribution !== false`) is
+  on, instructing the agent to credit Open Artifacts (`OPEN_ARTIFACTS_REPO_URL`) and the template (with its localized
+  names from `i18n` and its resolved `templateRepoUrl` from `homepage`, direct GitHub installs, or GitHub marketplace
+  sources, never leaking local paths) inside the artifact's metadata block or credit line unless the person asks to omit
+  or removes it; `templateResult` and `templateReadFields` expose `open_artifacts_repository` and `repository` (when
+  resolved) on `template` while attribution is on. `GET types` returns `templateAttribution`, `POST types.attribution`
+  (`SETTINGS_ROUTES`, `owner-access.ts`, person-only unless `agentAccess: "full"`) and `open-artifacts config set
+  templateAttribution on|off` persist it in `settings.json` and broadcast `types/changed`; the start form's **More
+  options** (`StartFields.tsx`, `template-attribution.ts`, `open-artifacts.template-prompt.attribution` in
+  `localStorage`) and **Settings → Types** (`TypesSection.tsx`) both read and save it, and `startPromptText` adds an
+  explicit omit line when turned off.
   `open-artifacts unrestrict <id>` (`artifacts.unrestrict`, restricted to the owner
   or full access in an agent session, `personOnly` `artifact-unrestrict`) clears `ArtifactRecord.restricted`, logs an `audit:` line, reopens the page and broadcasts
   `artifacts/changed`; frame-host reads the restriction from the Type API (`TypeApiArtifact.restricted`) at each mount.

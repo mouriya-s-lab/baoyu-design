@@ -70,6 +70,7 @@ describe('settings routes', () => {
       'statistics.notice',
       'statistics.set',
       'types',
+      'types.attribution',
       'types.disable',
       'types.enable',
       'types.from',

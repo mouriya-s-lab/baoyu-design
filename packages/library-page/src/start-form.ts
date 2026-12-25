@@ -86,6 +86,8 @@ export interface StartFormState {
   language: PromptLanguage;
   /** What else the person wants, in their own words. */
   note: string;
+  /** Whether the artifact's metadata includes Open Artifacts template attribution; omitted or `true` is on, `false` turns it off. */
+  attribution?: boolean;
 }
 
 /**
@@ -266,7 +268,7 @@ export function sameStartForm(a: StartFormView, b: StartFormView): boolean {
  * the prompt's own pick follows the prompt as `to` has it.
  */
 export function carryStartForm(from: StartFormView, state: StartFormState, to: StartFormView): StartFormState {
-  let next: StartFormState = { ...initialStartForm(to), language: state.language, note: state.note };
+  let next: StartFormState = { ...initialStartForm(to), language: state.language, note: state.note, ...(state.attribution === false ? { attribution: false } : {}) };
   for (const field of to.fields) {
     const before = from.fields.find((f) => f.id === field.id);
     if (!before) continue;

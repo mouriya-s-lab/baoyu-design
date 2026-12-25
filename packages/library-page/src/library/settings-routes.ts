@@ -51,6 +51,7 @@ export const SETTINGS_ROUTES = Object.freeze({
   'types.enable': 'POST',
   'types.disable': 'POST',
   'types.trust': 'POST',
+  'types.attribution': 'POST',
   'types.preview': 'POST',
   // Export: one of the person's own types zipped (`as: "json"`, the zip in base64).
   'types.pack': 'POST',
