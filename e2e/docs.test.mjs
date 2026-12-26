@@ -4749,6 +4749,36 @@ describe(`${TYPE} in Chrome: wide tables and folded sections (part ${PART} of 3)
       })()`);
       assert.equal(below, true, JSON.stringify(below));
 
+      // Comment from the dots' menu keeps the keyboard in the comment box (including in a narrow window with icon
+      // markers, and once another comment is already in the margin), so typing lands in the comment rather than the doc.
+      const composer = `document.querySelector('[data-comment-card="new"] textarea')`;
+      const composerFocused = `${composer} ? document.activeElement === ${composer} : null`;
+      await clickInEditor(page, row('Comment'));
+      assert.ok(await page.waitFor(`!!${composer}`, 5000), 'Comment from the dots opened no comment box');
+      await sleep(150);
+      assert.equal(await inEditor(page, composerFocused), true, 'the comment box did not keep focus after Comment from the dots');
+      await page.type('Chart note');
+      assert.equal(await inEditor(page, `${composer}?.value`), 'Chart note', 'typed words did not land in the comment box');
+      await page.press('Enter');
+      assert.ok(await page.waitFor(`!document.querySelector('[data-comment-card="new"]')`, 5000), 'Enter did not post the chart comment');
+      assert.ok(await page.waitFor(svg, 5000), 'typing the comment replaced the chart');
+      for (const viewport of [null, { width: 1000, height: 800, mobile: false, deviceScaleFactor: 1 }]) {
+        if (viewport) await page.cdp('Emulation.setDeviceMetricsOverride', viewport);
+        await clickInEditor(page, paragraph('The first line.'));
+        await openByDots();
+        await clickInEditor(page, row('Comment'));
+        assert.ok(await page.waitFor(`!!${composer}`, 5000), 'Comment from the dots opened no second comment box');
+        await sleep(150);
+        assert.equal(await inEditor(page, composerFocused), true, `the comment box lost focus (${viewport ? 'narrow' : 'wide'})`);
+        await page.type('Check');
+        assert.equal(await inEditor(page, `${composer}?.value`), 'Check', `typed words missed the comment box (${viewport ? 'narrow' : 'wide'})`);
+        await page.press('Escape');
+        await clickInEditor(page, buttonNamed('Discard'));
+        assert.ok(await page.waitFor(`!document.querySelector('[data-comment-card="new"]')`, 5000), 'Discard did not close the comment box');
+      }
+      await page.cdp('Emulation.clearDeviceMetricsOverride');
+      await openByDots();
+
       // Copy as image puts a PNG of the chart, twice its own size (here larger than it shows), on the clipboard.
       const width = await inEditor(page, `${svg}?.viewBox.baseVal.width || null`);
       const height = await inEditor(page, `${svg}?.viewBox.baseVal.height || null`);

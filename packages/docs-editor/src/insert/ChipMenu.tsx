@@ -1,6 +1,7 @@
 import { ChromeMenuItem, ChromeMenuSeparator } from '@openartifactsai/editor-kit/react';
 import { Copy, CopyPlus, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { focusTextIfLost } from '../editor/focus-keys.ts';
 import { useEditor } from '../editor/format.ts';
 import { AnchoredMenu } from '../tables/AnchoredMenu.tsx';
 import { CHIP_WORDS, copyChip, deleteChipAt, duplicateChipAt, useChipMenu } from './chip-menu.ts';
@@ -10,7 +11,10 @@ export function ChipMenu(): ReactNode {
   const open = useChipMenu(state => state.open);
   const view = useEditor(state => state.view);
   if (!open || !view) return null;
-  const close = () => useChipMenu.setState({ open: null });
+  const close = () => {
+    useChipMenu.setState({ open: null });
+    focusTextIfLost(view);
+  };
   const run = (act: typeof copyChip) => () => {
     close();
     act(view, open);

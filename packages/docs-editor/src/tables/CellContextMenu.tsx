@@ -2,6 +2,7 @@
 import { announce } from '@openartifactsai/editor-kit';
 import { uiFormat } from '@openartifactsai/ui/language';
 import { type ReactNode, useEffect } from 'react';
+import { focusTextIfLost } from '../editor/focus-keys.ts';
 import { useEditor } from '../editor/format.ts';
 import { AnchoredMenu } from './AnchoredMenu.tsx';
 import { CellMenuItems } from './CellMenu.tsx';
@@ -25,9 +26,7 @@ export function CellContextMenu(): ReactNode {
       open
       onClose={() => {
         closeContextMenu();
-        requestAnimationFrame(() => {
-          if (!view.isDestroyed && view.editable) view.focus();
-        });
+        focusTextIfLost(view);
       }}
     >
       <CellMenuItems view={view} cell={context.ref} />

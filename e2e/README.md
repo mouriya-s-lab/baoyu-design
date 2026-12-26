@@ -537,6 +537,7 @@ line has them). `lib/fake-agent-bin.mjs` runs it as a program and appends its ar
 **Docs: the dots beside a chart** (`docs.test.mjs`, the "dots beside a chart…" case in the "wide tables and folded sections" group, Chrome only)
 
 - The real mouse over a chart shows "More actions" dots 6 px left of it, level with its top, inside the pane. A click selects the chart and opens, below the dots, the same menu as the bar's More actions.
+- **Comment** from the dots' menu keeps the keyboard in the new comment box (both in a narrow window with icon markers and once another comment is already in the margin), so typing goes into the comment rather than the document. Before, the unmounting anchored menu returned focus to the editor after the comment box focused itself.
 - **Copy as image** puts a PNG twice the chart's drawn size (its `viewBox`) on the clipboard. **Download as PNG** shows "Image ready", and its Download saves one `<tab> chart.png` of the same size in the computer's Downloads. Shown wider than its `viewBox` (**Full page width** in an 1800 px window), the chart is copied at twice the size on screen; before, the copy stayed twice the `viewBox`, 1.27 times what showed. **Set chart size** → Small saves `width: "small"`.
 - Dragged by its dots (`page.dragDrop`, a real HTML5 drag) past the end of the last line, the chart moves there, once, and the tab's file saves the new order. **Delete chart** from the dots' menu takes it out and says "Chart deleted". Before, a chart had no dots, and it could not be copied or downloaded as a picture.
 

@@ -11,6 +11,7 @@ import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useR
 import type { TableControlProps, TableFrame } from './place.ts';
 import { paintGrip } from './plugin.ts';
 import { showNotice } from '../suggest/store.ts';
+import { focusTextIfLost } from '../editor/focus-keys.ts';
 import { AnchoredMenu } from './AnchoredMenu.tsx';
 import { GripMenuItems } from './CellMenu.tsx';
 import { cellElement, lineOffsets, nearestLine } from './geometry.ts';
@@ -185,9 +186,7 @@ export function TableGrips({ view, target, frame, hold }: TableControlProps): Re
           onClose={() => {
             setMenu(null);
             hold(null);
-            requestAnimationFrame(() => {
-              if (!view.isDestroyed) view.focus();
-            });
+            focusTextIfLost(view);
           }}
         >
           <GripMenuItems view={view} cell={menu.ref} kind={menu.kind} />

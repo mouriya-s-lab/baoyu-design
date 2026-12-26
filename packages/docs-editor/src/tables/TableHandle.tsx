@@ -16,6 +16,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { type SelectionActionKey, useSelectionActions } from '../app/selection-actions.ts';
 import { tablePicture } from '../comments/doc-picture.ts';
 import { followBlockDrag, startBlockDrag } from '../editor/block-drag.ts';
+import { focusTextIfLost } from '../editor/focus-keys.ts';
 import { useEditor } from '../editor/format.ts';
 import { leafLabel } from '../editor/node-views.ts';
 import { droppingTableInTable, isTable } from '../editor/schema.ts';
@@ -195,9 +196,7 @@ export function TableHandle({ view, target, frame, visible, hold }: TableControl
   const close = () => {
     setMenu(null);
     hold(null);
-    requestAnimationFrame(() => {
-      if (!view.isDestroyed && view.editable) view.focus();
-    });
+    focusTextIfLost(view);
   };
   return (
     <div className="absolute z-20" style={{ left, top }} data-table-handle="">

@@ -174,13 +174,15 @@ interface WidgetMenuProps {
   size: { at: ImageSize | null; wide: boolean; set: (width: ImageSize) => void; toggleWide: () => void } | null;
   /** Deletes the widget, for someone who may change the text. */
   remove: (() => void) | null;
+  /** Called before an item runs; `keepTrigger` is true only for in-place actions that leave focus to the trigger. */
+  onPick?: (keepTrigger: boolean) => void;
 }
 
 /**
  * The widget's menu, from its More actions button or its dots: Comment and React; Edit data and the picture of it;
  * its size; Delete.
  */
-function WidgetMenuItems({ drawing, noun, anchor, editData, size, remove }: WidgetMenuProps): ReactNode {
+function WidgetMenuItems({ drawing, noun, anchor, editData, size, remove, onPick }: WidgetMenuProps): ReactNode {
   const actions = useSelectionActions(each => each.actions);
   const allowed = useExportAllowed(session().downloads);
   useStore(drawing.store);
@@ -194,17 +196,21 @@ function WidgetMenuItems({ drawing, noun, anchor, editData, size, remove }: Widg
       const action = actions[key];
       if (!action?.available()) return [];
       const Icon = action.icon;
-      return [<ChromeMenuItem key={key} icon={<Icon className="size-4" />} onSelect={() => action.run(anchor())}>{action.label}</ChromeMenuItem>];
+      return [
+        <ChromeMenuItem key={key} icon={<Icon className="size-4" />} onSelect={() => { onPick?.(false); action.run(anchor()); }}>
+          {action.label}
+        </ChromeMenuItem>,
+      ];
     }),
     [
-      editData && <ChromeMenuItem key="data" icon={<Table2 className="size-4" />} onSelect={editData}>{uiText('Edit data')}</ChromeMenuItem>,
+      editData && <ChromeMenuItem key="data" icon={<Table2 className="size-4" />} onSelect={() => { onPick?.(false); editData(); }}>{uiText('Edit data')}</ChromeMenuItem>,
       canCopyImages() && (
-        <ChromeMenuItem key="copy" icon={<Copy className="size-4" />} disabled={!drawn} onSelect={() => copyWidgetPicture(drawing.picture(), noun)}>
+        <ChromeMenuItem key="copy" icon={<Copy className="size-4" />} disabled={!drawn} onSelect={() => { onPick?.(true); copyWidgetPicture(drawing.picture(), noun); }}>
           {uiText('Copy as image')}
         </ChromeMenuItem>
       ),
       allowed && mayExportDoc() && (
-        <ChromeMenuItem key="download" icon={<Download className="size-4" />} disabled={!drawn} onSelect={() => downloadWidgetPicture(drawing.picture(), noun, tabName())}>
+        <ChromeMenuItem key="download" icon={<Download className="size-4" />} disabled={!drawn} onSelect={() => { onPick?.(true); downloadWidgetPicture(drawing.picture(), noun, tabName()); }}>
           {uiText('Download as PNG')}
         </ChromeMenuItem>
       ),
@@ -213,15 +219,15 @@ function WidgetMenuItems({ drawing, noun, anchor, editData, size, remove }: Widg
       ? [
           <ChromeSubmenu key="size" label={noun === 'chart' ? uiText('Set chart size') : uiText('Set widget size')} icon={<Maximize2 className="size-4" />} mark="data-visual-bar">
             {IMAGE_SIZES.map(row => (
-              <ChromeMenuItem key={row.width} checked={size.at === row.width} onSelect={() => size.set(row.width)}>
+              <ChromeMenuItem key={row.width} checked={size.at === row.width} onSelect={() => { onPick?.(false); size.set(row.width); }}>
                 {row.label}
               </ChromeMenuItem>
             ))}
           </ChromeSubmenu>,
-          <ChromeMenuItem key="wide" checked={size.wide} onSelect={size.toggleWide}>{uiText('Full page width')}</ChromeMenuItem>,
+          <ChromeMenuItem key="wide" checked={size.wide} onSelect={() => { onPick?.(false); size.toggleWide(); }}>{uiText('Full page width')}</ChromeMenuItem>,
         ]
       : [],
-    remove ? [<ChromeMenuItem key="delete" danger icon={<Trash2 className="size-4" />} onSelect={remove}>{noun === 'chart' ? uiText('Delete chart') : uiText('Delete widget')}</ChromeMenuItem>] : [],
+    remove ? [<ChromeMenuItem key="delete" danger icon={<Trash2 className="size-4" />} onSelect={() => { onPick?.(false); remove(); }}>{noun === 'chart' ? uiText('Delete chart') : uiText('Delete widget')}</ChromeMenuItem>] : [],
   ];
   return groups.filter(group => group.length).map((group, index) => (
     <Fragment key={index}>
@@ -239,6 +245,7 @@ function Toolbar({ drawing, view, selected, box }: { drawing: VisualView; view: 
   const [editData, setEditData] = useState<Publication | null>(null);
   const [change, setChange] = useState<Publication | null>(null);
   const bar = useRef<HTMLDivElement>(null);
+  const keepBarFocus = useRef(true);
   const ownsSource = editing && maybeSession()?.viewer.role === 'owner';
   const canSample = !!maybeSession()?.sample;
   const changeLabel = changeButtonLabel(visualKindOf(item?.visual));
@@ -272,7 +279,7 @@ function Toolbar({ drawing, view, selected, box }: { drawing: VisualView; view: 
     view.focus();
     announce(noun === 'chart' ? uiText('Chart deleted') : uiText('Widget deleted'));
   };
-  const menu = (anchor: () => HTMLElement) => (
+  const menu = (anchor: () => HTMLElement, onPick?: (keepTrigger: boolean) => void) => (
     <WidgetMenuItems
       drawing={drawing}
       noun={noun}
@@ -280,6 +287,7 @@ function Toolbar({ drawing, view, selected, box }: { drawing: VisualView; view: 
       editData={ownsSource && item != null && hasInlineData ? () => setEditData(item) : null}
       size={editing ? { at: size, wide, set: width => update('width', width, uiFormat`Size set to ${IMAGE_SIZES.find(row => row.width === width)!.label}`), toggleWide } : null}
       remove={writable ? remove : null}
+      onPick={onPick}
     />
   );
   return (
@@ -312,8 +320,20 @@ function Toolbar({ drawing, view, selected, box }: { drawing: VisualView; view: 
             </ChromeMenu>
           )}
           {canComment() && <TipButton square tip={uiText('Comment')} aria-label={uiText('Comment')} onClick={() => void commentOnSelection()}><MessageSquare className="size-4" /></TipButton>}
-          <ChromeMenu mark="data-visual-bar" align="end" tip={{ label: uiText('More actions') }} trigger={<ChromeButton square aria-label={uiText('More actions')}><MoreHorizontal className="size-4" /></ChromeButton>}>
-            {menu(() => bar.current ?? drawing.dom)}
+          <ChromeMenu
+            mark="data-visual-bar"
+            align="end"
+            tip={{ label: uiText('More actions') }}
+            onOpenChange={open => { if (open) keepBarFocus.current = true; }}
+            finalFocus={closeType => {
+              if (!keepBarFocus.current || closeType !== 'keyboard') return false;
+              const doc = view.dom.ownerDocument;
+              const active = doc.activeElement;
+              return active === null || active === doc.body || active.closest('[role="menu"]') !== null;
+            }}
+            trigger={<ChromeButton square aria-label={uiText('More actions')}><MoreHorizontal className="size-4" /></ChromeButton>}
+          >
+            {menu(() => bar.current ?? drawing.dom, keep => { keepBarFocus.current = keep; })}
           </ChromeMenu>
         </div>
       </Card>

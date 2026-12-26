@@ -59,16 +59,19 @@ export function leaveText(view: EditorView): boolean {
   return focusPageBar(doc);
 }
 
+/** Overlays a menu can open that keep the keyboard for themselves (dialogs, popovers, and a new comment box). */
+const KEPT_OVER_TEXT = '[role="dialog"], [role="alertdialog"], [data-comment-card="new"]';
+
 /**
  * After a menu of the text closes: the text takes the keyboard back on the next frame, unless something already has it
- * (the menu gave it back, or a key since moved it to a bar or a link) or a dialog the menu opened is up. A frame can
- * come late, after keys.
+ * (the menu gave it back, or a key since moved it to a bar or a link) or a dialog or new comment box the menu opened is
+ * up. A frame can come late, after keys.
  */
 export function focusTextIfLost(view: EditorView): void {
   requestAnimationFrame(() => {
     const doc = view.dom.ownerDocument;
     const active = doc.activeElement;
-    if (view.isDestroyed || !view.editable || (active && active !== doc.body) || doc.querySelector('[role="dialog"]')) return;
+    if (view.isDestroyed || !view.editable || (active && active !== doc.body) || doc.querySelector(KEPT_OVER_TEXT)) return;
     view.focus();
   });
 }
