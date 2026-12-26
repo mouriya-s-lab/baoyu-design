@@ -1,6 +1,6 @@
 {
   "name": "open-artifacts",
   "displayName": "Open Artifacts",
-  "version": "0.37.0",
+  "version": "0.37.1",
   "description": "Local MCP connector for the Gemini app on macOS. Install or remove it from Agent plugins in Open Artifacts Desktop. Its mcp.sh runs the newest compatible runtime on this Mac and downloads this version if needed."
 }

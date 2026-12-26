@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "open-artifacts",
-  "version": "0.37.0",
+  "version": "0.37.1",
   "description": "让豆包工作在本地电脑任务里做幻灯片、设计稿、白板、表格、数据看板、文档和动画短片：作品存成本机文件夹，在浏览器里打开，可以查看、修改、评论和导出。Slide decks, designs, whiteboards, sheets, dashboards, docs and motion as local folders that open in the browser.",
   "author": {
     "name": "openartifactsai",
