@@ -1185,6 +1185,9 @@ line has them). `lib/fake-agent-bin.mjs` runs it as a program and appends its ar
 - (c) The hook of the next turn replaces the one that waits (exit 0), and only the new one wakes the session.
 - (d) The daemon restarts while the hook waits: a request sent afterwards still wakes the session.
 - (e) The app is killed: its hook ends.
+- (g) During a turn, two requests come and a script runs the command line as the session (`artifact`, and a `comments` call that fails): neither answer has them, and the `Stop` hook hands both over. One that comes as the turn ends, with a script still running, wakes the session.
+- (h) The command line still hands over what waits to a session that has run no hook, and to `comments` `read`, once.
+- (i) So does an MCP tool call of the session: `ShowArtifact` has it in `content` and in `structuredContent`, which Claude Code gives its model alone.
 
 **Quitting DSH** (`dsh-quit.test.mjs`, no browser)
 

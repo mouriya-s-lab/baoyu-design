@@ -176,11 +176,18 @@ describe('the artifact card', () => {
 });
 
 describe('a tool result', () => {
+  it('has what waited in the text and in the structured content, which a client may give its model alone', () => {
+    const answer = toolCallContent({ url: 'x', messages: ['m1', 'm2'] }, true) as any;
+    assert.deepEqual(answer.content.slice(1), [{ type: 'text', text: 'm1' }, { type: 'text', text: 'm2' }]);
+    assert.deepEqual(answer.structuredContent, { url: 'x', messages: ['m1', 'm2'] });
+    assert.deepEqual((toolCallContent({ url: 'x' }, true) as any).structuredContent, { url: 'x' });
+  });
+
   it('keeps its _meta for the client and its card, out of the text and the structured content', () => {
     const page = { url: 'https://p.example/1/', until: 1 };
     const answer = toolCallContent({ url: 'x', messages: ['m'], _meta: { [CARD_PAGE_META]: page } }, true) as any;
     assert.deepEqual(answer._meta, { [CARD_PAGE_META]: page });
-    assert.deepEqual(answer.structuredContent, { url: 'x' });
+    assert.deepEqual(answer.structuredContent, { url: 'x', messages: ['m'] });
     assert.doesNotMatch(JSON.stringify(answer.content), /p\.example/);
     assert.equal('_meta' in (toolCallContent({ url: 'x' }) as object), false);
   });

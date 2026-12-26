@@ -278,7 +278,7 @@ it, not from your own tool)`。还没有作品、只读类型时，标题是
 
 在 Design 画布上，审阅者提交后就能按 **Esc** 关闭评论卡。即使对方已经打开另一张卡，也要按请求里的线程 ID 找到原来的位置。
 
-用户在页面点击 **Send to agent** 后，消息会以 `[Artifact comment sent to agent]` 或 `[Artifact edit request sent to agent]` 开头送达 Agent（通过插件 hooks、后台 monitor、工具返回中的 `messages` 字段，或 `ArtifactComments {action: "wait", timeout_ms: 600000}`）。
+用户在页面点击 **Send to agent** 后，消息会以 `[Artifact comment sent to agent]` 或 `[Artifact edit request sent to agent]` 开头送达 Agent（通过插件 hooks、后台 monitor、工具返回中的 `messages` 字段，或 `ArtifactComments {action: "wait", timeout_ms: 600000}`）。会话的插件 hooks 在运行时，命令行调用（`open-artifacts artifact …`）会把这些消息留给 hooks，你跑的脚本就不会把它们吞掉；`comments '{"action":"read",…}'` 和 `wait` 仍然会带上它们。
 
 空闲的 Claude Code 会话收到评论时会自己开始一轮：在终端里，用过这个 skill 之后由 monitor 唤醒；在 Claude 桌面端，会话拥有作品之后由后台 hook 唤醒。评论发给拥有该作品的会话，即使最后改它的是另一个会话。两者都没在听时（IDE 扩展里的会话、应用已经关掉的会话），页面会告诉用户你现在没在听，请用户来会话里发条消息，并提供打开你的会话、或把作品交给别的会话的入口。所以用户可能只发一句「继续」，评论会跟着一起送到：照常处理这些评论。
 

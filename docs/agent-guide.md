@@ -345,7 +345,7 @@ fails, retry from the saved thread so the comment appears only once.
 
 On a design canvas the reviewer can close the card with **Esc** as soon as they post. Use the thread ID in the request to find the original spot, even if a different card is open.
 
-Comments sent from the page arrive prefixed with `[Artifact comment sent to agent]` or `[Artifact edit request sent to agent]` via plugin hooks, background monitors, tool result `messages`, or `ArtifactComments {action: "wait", timeout_ms: 600000}`.
+Comments sent from the page arrive prefixed with `[Artifact comment sent to agent]` or `[Artifact edit request sent to agent]` via plugin hooks, background monitors, tool result `messages`, or `ArtifactComments {action: "wait", timeout_ms: 600000}`. In a session whose plugin hooks run, a command line call (`open-artifacts artifact …`) leaves them to the hooks, so a script you run cannot swallow one; `comments '{"action":"read",…}'` and `wait` still answer with them.
 
 An idle Claude Code session starts a turn by itself when comments arrive: in the terminal once it has used the skill (a
 monitor), in the Claude desktop app once it owns an artifact (a background hook). They go to the session that owns the

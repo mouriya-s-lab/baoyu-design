@@ -43,7 +43,9 @@ Numbered pins show a hollow dot while the agent request waits and a filled one o
 Closing the card on a design canvas after sending leaves that request on its original thread.
 
 Whatever the app, comments also come back in the `messages` of any Open Artifacts tool result, and an agent can
-wait for them (`ArtifactComments {action: "wait"}`). A full thread ID and its unique prefix identify the same discussion across adapters; for a request the person typed in the Ask pane (`Request: ask_…`) or in an editor's own Ask field (`Request: <id>`), `ArtifactComments {action: "reply", url, thread_id: "<the request's ID>", text}` (or the turn's final response, in apps with a `Stop` hook) puts the agent's reply under it in the Ask pane. An Ask-pane request may also name images the person added in the pane, one path a line under the artifact's `_agent/attachments/`, for the agent to open with its own tools.
+wait for them (`ArtifactComments {action: "wait"}`). In a session whose plugin hooks run, a command line call leaves them
+to the hooks, unless it reads comments: a script the agent runs would drop them with the rest of its output.
+A full thread ID and its unique prefix identify the same discussion across adapters; for a request the person typed in the Ask pane (`Request: ask_…`) or in an editor's own Ask field (`Request: <id>`), `ArtifactComments {action: "reply", url, thread_id: "<the request's ID>", text}` (or the turn's final response, in apps with a `Stop` hook) puts the agent's reply under it in the Ask pane. An Ask-pane request may also name images the person added in the pane, one path a line under the artifact's `_agent/attachments/`, for the agent to open with its own tools.
 
 While the owner session works on the artifact, the page says which one: in Antigravity, Codex and Claude Code (their
 profiles' `sessionInfo`), the Shell's bar, the Ask pane and the comment thread being worked on show the session's title

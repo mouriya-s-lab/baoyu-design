@@ -865,8 +865,15 @@ export class Tools {
   /**
    * Runs a tool. Failures come back as `{error}`; what waited in the caller's inbox comes along as `messages`, but for
    * feedback from pages when `options.feedback` is `false` (an MCP client that takes it as events, `mcp-events.ts`).
+   * `options.messages: false`: all of it stays (the session's hooks hand it over), but for a read of comments, which
+   * asks for it.
    */
-  async call(name: string, args: Record<string, unknown>, caller: Partial<SessionRef> | null | undefined, options: { feedback?: boolean } = {}): Promise<ToolCallResult> {
+  async call(
+    name: string,
+    args: Record<string, unknown>,
+    caller: Partial<SessionRef> | null | undefined,
+    options: { feedback?: boolean; messages?: boolean } = {},
+  ): Promise<ToolCallResult> {
     const who: SessionRef = { harness: caller?.harness ?? 'unknown', session: caller?.session ?? null, workspace: caller?.workspace ?? null };
     const input = args && typeof args === 'object' ? args : {};
     let result: ToolCallResult;
@@ -890,7 +897,8 @@ export class Tools {
       this.o.touched(touchTarget, worked);
     }
     // What waited for this session goes along, except to a wait, which returns it itself.
-    if (!(name === 'ArtifactComments' && input.action === 'wait')) {
+    const comments = name === 'ArtifactComments' ? input.action : null;
+    if (comments !== 'wait' && (options.messages !== false || comments === 'read')) {
       const key = sessionKeyOf(who);
       const waiting = !key ? [] : options.feedback === false ? this.o.inbox.takeMatching(key, (m) => !isFeedback(m)) : this.o.inbox.take(key);
       const pending = [...waiting.map((m) => m.text), ...(this.o.link?.notices?.() ?? [])];

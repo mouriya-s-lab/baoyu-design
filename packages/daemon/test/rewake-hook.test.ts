@@ -13,6 +13,11 @@
  *  (e) The app is killed: its hook ends too.
  *  (f) The page hears whether the session is woken: while the hook waits, and in the terminal while the plugin's monitor
  *      (`monitors/monitors.json`) runs; not before, nor once they are gone.
+ *  (g) A script the agent runs calls the command line and reads only the answer it asked for: what came for the session
+ *      meanwhile is not taken with it. It keeps the turn going, or wakes the session once that ended.
+ *  (h) The command line still hands over what waits where nothing else does (a session without hooks), and to a call
+ *      that asks for comments.
+ *  (i) So does a tool call of the session itself, `ShowArtifact` in what Claude Code gives its model.
  */
 
 import assert from 'node:assert/strict';
@@ -151,6 +156,14 @@ describe('a comment wakes an idle session of the Claude desktop app', () => {
 
   const ask = (id: string, text: string) => api<{ via: string; nudged: boolean }>(state!, 'artifacts.ask', { id, text });
 
+  const urlOf = (id: string): string => `open-artifacts://artifact/${id}`;
+
+  /** What a command line call prints in the session's shell (`open-artifacts artifact '{…}'`), as a script there reads it. */
+  const command = async (session: string, name: string, args: Record<string, unknown>) => {
+    const env = { OPEN_ARTIFACTS_HARNESS: 'claude-code', CLAUDE_CODE_SESSION_ID: session };
+    return JSON.parse((await run([name, JSON.stringify(args)], session, 'claude-desktop', env).ended).stdout) as { messages?: string[] };
+  };
+
   const publish = async (session: string, title: string): Promise<string> => {
     const result = await api<{ url?: string; error?: unknown }>(state!, 'tools.call', {
       name: 'Artifact',
@@ -270,5 +283,64 @@ describe('a comment wakes an idle session of the Claude desktop app', () => {
     assert.ok(await until(() => watch.stdout().includes('In the terminal'), 15_000), 'the monitor said nothing');
     watch.child.kill('SIGKILL');
     assert.ok(await until(async () => !(await wakes(term)), 15_000), 'a monitor that is gone still counts');
+  });
+
+  it('(g) a script that uses the command line takes nothing from the session', T, async () => {
+    const id = await publish('desk-g', 'Report');
+    const idle = await endTurn('desk-g');
+    await ask(id, 'Redraw the chart');
+    assert.equal((await idle.ended).code, 2);
+    assert.match((await run(handOver, 'desk-g').ended).stdout, /Redraw the chart/);
+
+    // The agent redraws it with a script; the person sends two more meanwhile.
+    await ask(id, 'Name the source');
+    await ask(id, 'And date it');
+    assert.equal((await command('desk-g', 'artifact', { action: 'read', url: urlOf(id) })).messages, undefined);
+    assert.equal((await command('desk-g', 'comments', { action: 'reply', url: urlOf(id) })).messages, undefined, 'nor does a call that fails');
+    const goesOn = JSON.parse((await run(stopHook, 'desk-g').ended).stdout) as { decision: string; reason: string };
+    assert.equal(goesOn.decision, 'block');
+    assert.match(goesOn.reason, /Name the source[\s\S]*And date it/);
+
+    // One sent as the turn ends, while a script of it still runs in the background.
+    const next = await endTurn('desk-g');
+    await ask(id, 'Then print it');
+    await command('desk-g', 'artifact', { action: 'read', url: urlOf(id) });
+    assert.equal((await next.ended).code, 2);
+    assert.match((await run(handOver, 'desk-g').ended).stdout, /Then print it/);
+  });
+
+  it('(h) the command line hands over what waits to a session without hooks, and to a call that asks for comments', T, async () => {
+    const plain = await publish('skill-h', 'Only the skill');
+    await ask(plain, 'Shorter');
+    assert.match((await command('skill-h', 'artifact', { action: 'read', url: urlOf(plain) })).messages!.join(), /Shorter/);
+
+    const id = await publish('desk-h', 'Asked for');
+    await run(handOver, 'desk-h').ended;
+    await ask(id, 'Longer');
+    assert.match((await command('desk-h', 'comments', { action: 'read', url: urlOf(id) })).messages!.join(), /Longer/);
+    assert.equal((await run(stopHook, 'desk-h').ended).stdout, '', 'handed over twice');
+  });
+
+  it('(i) a tool call of the session itself hands over what waits, ShowArtifact where the model reads it', T, async () => {
+    const id = await publish('desk-i', 'Shown');
+    await run(handOver, 'desk-i').ended;
+    await ask(id, 'Wider');
+    const res = await fetch(`${state!.url}/mcp`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${state!.token}`,
+        'Content-Type': 'application/json',
+        'X-Open-Artifacts-UI': '1',
+        'X-Open-Artifacts-Harness': 'claude-code',
+        'X-Open-Artifacts-Session': 'desk-i',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ShowArtifact', arguments: { url: urlOf(id) } } }),
+    });
+    const { result } = (await res.json()) as { result: { content: Array<{ text: string }>; structuredContent: { url: string; messages: string[] } } };
+    assert.equal(result.structuredContent.url, urlOf(id));
+    // Claude Code gives its model `structuredContent` alone.
+    assert.match(result.structuredContent.messages.join(), /Wider/);
+    assert.match(result.content.map((block) => block.text).join(), /Wider/);
+    assert.equal((await run(stopHook, 'desk-i').ended).stdout, '', 'handed over twice');
   });
 });

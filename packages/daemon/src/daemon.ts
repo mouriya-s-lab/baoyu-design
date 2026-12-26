@@ -853,6 +853,8 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
   /** The session keys whose harness runs a hook when the agent stops: the daemon hears those sessions' turns end. */
   /** Sessions that have run a `Stop` hook, by key: their turns end there, not when an artifact's page goes quiet. */
   private readonly stopHooks = new Set<string>();
+  /** Sessions that have run a hook of a turn (`UserPromptSubmit`, `Stop`), by key: those hooks hand them what waits. */
+  private readonly turnHooks = new Set<string>();
   /** Antigravity conversations checked against `GetConversation` for `parentConversationId` (subagents do not register as owners). */
   private readonly antigravitySubagents = new Map<string, boolean>();
   /** Whether the caller supplied a custom `nudge` callback (tests). */
@@ -6215,8 +6217,11 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         return sendJson(res, 200, { tools: this.tools.definitions(workspace), instructions: this.tools.instructions(workspace) });
       }
       case 'tools.call': {
-        const body = await readJsonBody<{ name: string; arguments: Record<string, unknown>; caller: Partial<SessionRef> }>(req);
-        return sendJson(res, 200, await this.tools.call(String(body.name ?? ''), body.arguments ?? {}, body.caller ?? {}));
+        // `take: false` (the command line): what waits stays for the session's hooks, when it runs any.
+        const body = await readJsonBody<{ name: string; arguments: Record<string, unknown>; caller: Partial<SessionRef>; take?: boolean }>(req);
+        const key = sessionKeyOf({ harness: body.caller?.harness ?? 'unknown', session: body.caller?.session ?? null, workspace: body.caller?.workspace ?? null });
+        const messages = body.take !== false || !key || !this.turnHooks.has(key);
+        return sendJson(res, 200, await this.tools.call(String(body.name ?? ''), body.arguments ?? {}, body.caller ?? {}, { messages }));
       }
       case 'hook': {
         // A harness hook (`open-artifacts hook <event>`): remember the session and its processes, hand it what waited
@@ -6249,6 +6254,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         const keys = [sessionKeyOf(ref), sessionKeyOf({ harness: ref.harness, session: null, workspace: ref.workspace })].filter((k): k is string => !!k);
         // Start or refresh the hook turn before taking the inbox so wakes taken here mark their artifacts at work.
         if (body.event === 'UserPromptSubmit' || (body.event === 'Stop' && body.take !== false)) this.harnesses.hookRunning(keys);
+        if (body.event === 'UserPromptSubmit' || body.event === 'Stop') for (const key of keys) this.turnHooks.add(key);
         const messages = body.take === false ? [] : [...new Set(keys)].flatMap((key) => this.inbox.take(key)).map((m) => m.text);
         // The hook that runs when the agent stops, with nothing to hand over: the session's turn ended, and what it
         // took is done. One that hands messages over continues the turn with them.

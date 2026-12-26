@@ -97,6 +97,7 @@ export type StructuredResult = boolean | 'app' | 'app-content';
 /**
  * A tool result as `tools/call` answers it: the result as JSON text, then each waiting message as its own text. A
  * result's `_meta` is for the client and its cards alone: it is the answer's `_meta`, not part of the text.
+ * `structuredContent` has the waiting messages too: a client may give its model that alone (Claude Code 2.1.358).
  * `'app'` is for a tool only cards call: the result is in `structuredContent` alone. `'app-content'` is the same for a
  * client that may drop `structuredContent`: the result is in `content` too, its picture (`image`, a data URL) as an
  * image block. The cards read either (`toolData`, mcp-card.ts).
@@ -114,7 +115,7 @@ export function toolCallContent(result: ToolCallResult | null | undefined, struc
   }
   const content = [{ type: 'text', text: JSON.stringify(rest, null, 2) }];
   for (const text of messages ?? []) content.push({ type: 'text', text });
-  return { content, isError, ...(structured && !isError ? { structuredContent: rest } : {}), ...(_meta && typeof _meta === 'object' ? { _meta } : {}) };
+  return { content, isError, ...(structured && !isError ? { structuredContent: messages?.length ? { ...rest, messages } : rest } : {}), ...(_meta && typeof _meta === 'object' ? { _meta } : {}) };
 }
 
 /** Where MCP `tools/list` puts each tool's action kinds (`ToolDefinition.actions`): MCP has no field of its own for them. */

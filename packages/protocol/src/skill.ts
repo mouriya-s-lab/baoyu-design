@@ -328,7 +328,8 @@ What the person sends from the page reaches you as messages that start with \`[A
 first, \`[Open Artifacts] …\`, that says why you have it and when it was sent. Depending on your app they arrive:
 
 - through enabled plugin hooks at session start, with the person's next message, or as a request to continue your turn
-- in the \`messages\` field of the result of any Open Artifacts call;`;
+- in the \`messages\` field of the result of any Open Artifacts call; where plugin hooks run, a command line call leaves
+  them to the hooks, unless it reads comments;`;
 
 const COMMENTS_WAIT_CLI = `- when you wait for them: \`ArtifactComments {action: "wait", timeout_ms: 600000}\`, or on the command line
   \`{{cli}} wait --timeout 600000\`. If your app can run a command in the background and

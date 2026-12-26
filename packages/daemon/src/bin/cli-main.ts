@@ -452,7 +452,9 @@ async function tool(name: string, json: string | undefined): Promise<void> {
   }
   const who = caller();
   const state = await ensureDaemon();
-  const result = await api<ToolCallResult>(state, 'tools.call', { name, arguments: args, caller: who });
+  // `take: false`: a script the agent runs reads only the answer it asked for, so messages taken along would be lost
+  // with the rest of the output. They stay for the session's hooks; a session without hooks gets them here.
+  const result = await api<ToolCallResult>(state, 'tools.call', { name, arguments: args, caller: who, take: false });
   out(result);
   if (result?.error) ctx.setExitCode(1);
 }
