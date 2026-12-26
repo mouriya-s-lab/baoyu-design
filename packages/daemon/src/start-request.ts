@@ -39,6 +39,7 @@ import {
   type WakeRequestItem,
 } from '@openartifactsai/protocol';
 import type { Inbox } from './inbox.ts';
+import { oursOnly, productName } from './person-step.ts';
 import { UNOWNED_KEY } from './wake.ts';
 
 /** A start form's first request: `text`, the person's prompt, and `note`, what the daemon adds for the agent. */
@@ -79,7 +80,7 @@ export function startRequestMessage(record: Pick<ArtifactRecord, 'id' | 'title' 
   if (note) source.requests[0]!.note = note;
   const url = artifactUrl(record.id);
   const message = [
-    `The first request for the artifact ${url} ("${record.title}"), which the person made on its type's start form on the Open Artifacts home page:`,
+    `The first request for the artifact ${url} ("${record.title}"), which the person made on its type's start form${oursOnly(' on the Open Artifacts home page') ?? ` in ${productName()}`}:`,
     '',
     text,
     '',

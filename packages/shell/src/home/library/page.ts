@@ -618,6 +618,9 @@ export function galleryOfHash(hash: string): string | null {
   }
 }
 
+/** Whether the page's address asks for the Templates view alone (`?view=templates`, `embedLibrary`'s `view`). */
+export const templatesOnly = (search: string): boolean => new URLSearchParams(search).get('view') === 'templates';
+
 /** The hash for the gallery (`''`: no card open), always `#templates`; none for the library. */
 export const hashOfGallery = (card: string | null): string => (card === null ? '' : card ? `#templates/${encodeURIComponent(card)}` : '#templates');
 

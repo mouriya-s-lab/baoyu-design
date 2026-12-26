@@ -48,9 +48,13 @@ import {
   type WakeDeliverStatus,
   type WakeSource,
   wakeSourceOf,
+  type InstallAnswer,
+  type InstallRequest,
 } from '@openartifactsai/protocol';
 import { HarnessClient, NO_REPLY, type HarnessConnectionState } from './client.ts';
 import { api, ensureDaemon, readDaemon, restartDaemon, stopDaemon, type EnsureDaemonOptions } from './daemon.ts';
+import { declareHost, type HostDeclaration } from './host.ts';
+import { harnessTemplates, type HarnessTemplates } from './templates.ts';
 import { realOrResolved } from './runtimes.ts';
 import { envValue } from './legacy.ts';
 import { commands, keepSkillInstalled, type InstallSkillOptions, type InstallSkillResult } from './skill.ts';
@@ -157,6 +161,18 @@ export const SAMPLE_REFUSAL_CODES = Object.freeze(['rate_limited', 'unavailable'
 
 const ROUND_STOPS: readonly SampleRoundStop[] = ['end', 'length', 'tools', 'refusal'];
 
+/** What an app that carries Open Artifacts says of itself ({@link HarnessOptions.host}). */
+export interface HostOptions extends HostDeclaration {
+  /**
+   * An agent needs a template it may not install by itself: ask the person. Return their answer (`install`: the kit has
+   * it installed; `decline`), or nothing to give it later with `Harness.templates.answer(request.id, …)`, which also
+   * says what became of the install. Either way the sessions that need it are told (`wake`), and go on. The same
+   * request comes again after a reconnect until it is answered (once per connection of this process). Without this
+   * callback, agents tell the person where in the app they install templates (`places.templates`).
+   */
+  onInstallRequest?(request: InstallRequest): InstallAnswer | void | Promise<InstallAnswer | void>;
+}
+
 /** Options of {@link createHarness}. */
 export interface HarnessOptions {
   /** The harness name (`^[a-z0-9][a-z0-9._-]{0,40}$`). */
@@ -189,6 +205,14 @@ export interface HarnessOptions {
   allowRemote?: AllowRemote;
   /** An Open Artifacts home of the harness's own: its own daemon and library, apart from the other apps'. */
   home?: string;
+  /**
+   * The app carries Open Artifacts as its own: what its product offers (types, whose templates, marketplaces, what is
+   * there from the start, where in its pages a person does things). Only with a {@link home} of the app's own; kept in
+   * `<home>/host.json`, which the daemon, the command line and the agent tools go by and none of them changes. A daemon
+   * that runs with an earlier one is restarted. A field left out changes nothing. Refused (`invalid_host`, thrown by
+   * `createHarness`) in the person's shared home, in another app's, and with any field that does not read.
+   */
+  host?: HostOptions;
   /** Start the daemon when none runs (default `true`). */
   autoStart?: boolean;
   /** More options for starting the daemon (`env`, `bin`, `timeoutMs`, and `spawn` for a host that starts the process itself). */
@@ -402,6 +426,8 @@ export interface Harness {
   commands(options?: { command?: string; locale?: string }): Promise<CommandEntry[]>;
   /** The runtime's status and updates (feature `runtime.update`); `on('event')` gets `runtime/update` when one exists. */
   readonly runtime: HarnessRuntimeCalls;
+  /** Templates and marketplaces, for the app's own pages: only what the person asks for there, never an agent's. */
+  readonly templates: HarnessTemplates;
   /** The daemon process: restart, stop or start it. */
   readonly daemon: HarnessDaemonCalls;
   /** Closes the connection for good. */
@@ -442,6 +468,8 @@ function capsOf(options: HarnessOptions): AdapterCaps {
   // The models are those of a session `startSession` starts: without it, `sessionModels` declares nothing.
   if (options.startSession) caps.sessions = options.sessionModels ? { start: true, models: true } : { start: true };
   else delete caps.sessions;
+  if (options.host?.onInstallRequest) caps.installs = true;
+  else delete caps.installs;
   return caps;
 }
 
@@ -542,6 +570,12 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
     daemon.own = { ...daemon.own, copy: true };
   }
   if (!daemon.version && options.runtime?.version) daemon.version = options.runtime.version;
+
+  if (options.host) {
+    const { onInstallRequest: _asked, ...declaration } = options.host;
+    // Once: when another version of the app says something else later, a reconnect goes by the file as it is then.
+    declareHost(daemon.home ?? envValue(daemon.env, 'OPEN_ARTIFACTS_HOME') ?? undefined, options.harness, declaration);
+  }
 
   const listeners = {
     artifact: new Set<(report: ArtifactReport) => void>(),
@@ -687,6 +721,30 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
     }
   };
 
+  // ---- templates agents need ----
+
+  /** The requests the callback has now. */
+  const asking = new Set<string>();
+  /** Those it took to answer later: one sent again on this connection is not put to the person twice. */
+  const asked = new Set<string>();
+  const askInstall = async (request: InstallRequest): Promise<void> => {
+    if (asking.has(request.id) || asked.has(request.id)) return;
+    asking.add(request.id);
+    try {
+      const answer = await options.host!.onInstallRequest!(request);
+      if (answer !== 'install' && answer !== 'decline') {
+        asked.add(request.id);
+        return;
+      }
+      const done = await client.request('install.answer', { id: request.id, answer });
+      if (done.state === 'failed') log(`open-artifacts install of ${request.entry}: ${done.message}`);
+    } catch (error) {
+      log(`open-artifacts install request ${request.id} (${request.entry}): ${(error as Error)?.message ?? error}`);
+    } finally {
+      asking.delete(request.id);
+    }
+  };
+
   // ---- lent MCP servers ----
 
   const lender = options.mcp ? mcpLender(options.mcp, log) : null;
@@ -779,6 +837,8 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
       if (state !== 'connected') cancelAllRounds('The connection to the daemon dropped.');
       if (state !== 'connected') lender?.cancelAll('The connection to the daemon dropped.');
       if (state !== 'connected') maker?.cancelAll('The connection to the daemon dropped.');
+      // What still waits comes again with the next connection.
+      if (state !== 'connected') asked.clear();
       emit('state', state);
     },
     onNotification: (method, params) => {
@@ -811,6 +871,15 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
       ...(maker ? maker.handlers : {}),
       ...(options.startSession ? { 'session.start': startSession } : {}),
       ...(options.startSession && options.sessionModels ? { 'session.models': sessionModels } : {}),
+      ...(options.host?.onInstallRequest
+        ? {
+            // Taken at once: the person may answer in an hour.
+            'install.request': (request: InstallRequest) => {
+              void askInstall(request);
+              return { ok: true } as const;
+            },
+          }
+        : {}),
       'shell.event': (params: ShellEventParams) => {
         emit('shell', params);
         return { ok: true } as const;
@@ -1016,6 +1085,23 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
         return client.request('runtime.update', version ? { version } : {});
       },
     },
+    templates: harnessTemplates({
+      async state() {
+        const state = client.connected ? client.state : (await client.connect(), client.state);
+        if (!state) throw new OpenArtifactsError('no_daemon', 'Not connected to the daemon.');
+        return state;
+      },
+      async requests() {
+        // Without the callback no agent is told to wait, and the daemon takes no answer from this app.
+        if (!options.host?.onInstallRequest) return [];
+        await needs('install.request', 'templates.requests');
+        return (await client.request('install.requests', {})).requests;
+      },
+      async answer(id, answer) {
+        await needs('install.request', 'templates.answer');
+        return client.request('install.answer', { id, answer });
+      },
+    }),
     daemon: {
       async restart() {
         if (!restarting) {

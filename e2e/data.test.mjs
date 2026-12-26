@@ -23,7 +23,7 @@ import { inflateSync } from 'node:zlib';
 import { findChrome, launch, screenshots, useBrowserPool } from './lib/browser.mjs';
 useBrowserPool();
 import { cli, run } from './lib/cli.mjs';
-import { buttonNamed, clickOn, middleOf } from './lib/editor.mjs';
+import { buttonNamed, clickOn, hostPage, middleOf } from './lib/editor.mjs';
 import { until } from './lib/http.mjs';
 import { browserOff, fixtures, install, removeTmp, tmpDir, typePath } from './lib/target.mjs';
 import { writeTestConnectors } from '../test-artifacts/test-connectors.mjs';
@@ -1620,7 +1620,7 @@ describe(`${TYPE} in a browser`, { skip: skip() || browserSkip }, () => {
       writeTryingDashboard(root);
       await server.listen();
       const { url } = await server.open({ root, type: TYPE, title: 'Saves' });
-      host = await browser.load(new URL('/', url).href, { ready: 'document.readyState === "complete"', ignore: [/\/favicon\.ico$/] });
+      host = await browser.load(hostPage(url), { ready: 'document.readyState === "complete"', ignore: [/\/favicon\.ico$/] });
       const load = async mode => {
         await host.evaluate(`(() => {
           document.body.replaceChildren();
@@ -2118,8 +2118,7 @@ describe(`${TYPE} in a browser`, { skip: skip() || browserSkip }, () => {
       assert.equal(load.code, 0, `the fixture did not load: ${load.stderr}`);
       const origin = new URL((await exporting.json(['open', root, '--json'])).url).origin;
       const opened = await exporting.json(['open', root, '--shell', origin, '--json']);
-      // The server's own root (plain text, no CSP) stands in for the Shell's page, on the same origin.
-      page = await browser.load(origin + '/', { ready: 'document.readyState === "complete"', ignore: [/\/favicon\.ico$/] });
+      page = await browser.load(hostPage(origin), { ready: 'document.readyState === "complete"', ignore: [/\/favicon\.ico$/] });
       await page.evaluate(`(() => {
         window.__messages = [];
         addEventListener('message', e => window.__messages.push(e.data));
@@ -4113,8 +4112,8 @@ describe(`${TYPE} comment marks`, { skip: skip() || browserSkip }, () => {
   it('tells the Shell it offers marks, and opens comment mode with the pen when the Shell asks for it', T, async () => {
     const origin = new URL(await p.evaluate('location.href')).origin;
     const opened = await serving.json(['open', root, '--shell', origin, '--json']);
-    // The server's own root stands in for the Shell's page, on the same origin, and keeps what the dashboard sends it.
-    const host = await browser.load(origin + '/', { ready: 'document.readyState === "complete"', ignore: [/\/favicon\.ico$/] });
+    // The stand-in for the Shell's page keeps what the dashboard sends it.
+    const host = await browser.load(hostPage(origin), { ready: 'document.readyState === "complete"', ignore: [/\/favicon\.ico$/] });
     try {
       await host.evaluate(`(() => {
         window.__messages = [];

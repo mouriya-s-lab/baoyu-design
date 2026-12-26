@@ -5,6 +5,7 @@
  */
 
 import { files, readJson, writeJson } from '../paths.ts';
+import { personStep } from '../person-step.ts';
 import { SendFailure, type SendTokens } from './provider.ts';
 
 /** A token this close to its end is renewed first, ms. */
@@ -18,7 +19,7 @@ const isTokens = (value: unknown): value is SendTokens =>
 
 export const signInNeeded = (label: string, again = false): SendFailure =>
   new SendFailure('needs_sign_in', again ? `The sign-in of ${label} has ended.` : `${label} is not signed in.`, {
-    fix: `The person signs in${again ? ' again' : ''} on this computer: Settings → Send targets on the home page, or open-artifacts send targets signin <name>.`,
+    fix: personStep('settings', `sign in${again ? ' again' : ''} on this computer`, `The person signs in${again ? ' again' : ''} on this computer: Settings → Send targets on the home page, or open-artifacts send targets signin <name>.`),
   });
 
 export interface SendTokenStoreOptions {

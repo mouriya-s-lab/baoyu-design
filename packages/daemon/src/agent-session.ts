@@ -15,7 +15,9 @@
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { sharingOf, type OpenArtifactsSettings } from '@openartifactsai/protocol';
+import { sharingOf, type HostPlace, type OpenArtifactsSettings } from '@openartifactsai/protocol';
+import { currentHost } from './embedding-host.ts';
+import { personStep } from './person-step.ts';
 
 /** An agent session a command runs in. */
 export interface AgentSession {
@@ -147,6 +149,16 @@ export type PersonAct =
   | 'send'
   | 'send-targets';
 
+/**
+ * Where a person does an act in an app that carries Open Artifacts (`personStep`): it stands for the act's panel and
+ * its command line, which such an app may not have. The rest are its settings.
+ */
+function hostPlaceOf(act: PersonAct): HostPlace {
+  if (act === 'type-install' || act === 'type-update' || act === 'type-uninstall') return 'templates';
+  if (act.startsWith('marketplace-')) return 'marketplaces';
+  return SHARE_ACTIONS.has(act) || act === 'data' || act === 'folder-follow' || act === 'share-login' || act === 'share-logout' || act === 'type-publish' || act === 'type-unpublish' || act.startsWith('remote-') ? 'sharing' : 'settings';
+}
+
 /** What each act is, in the refusal. */
 const ACT_TEXT: Record<PersonAct, { what: string; panel: string }> = {
   publish: { what: 'Publishing an artifact to a site', panel: 'publish it from the artifact’s Share panel' },
@@ -205,8 +217,8 @@ const ACT_TEXT: Record<PersonAct, { what: string; panel: string }> = {
   // The document leaves this computer for a place the person set up; setting one up takes its keys and a sign-in.
   send: { what: 'Sending an artifact to another service', panel: 'send it from the Export page of the artifact’s Share panel' },
   'send-targets': { what: 'Setting up, changing, testing or signing in to a send target', panel: 'do it in Settings → Send targets on the home page' },
-  // A page made with someone else's template contains their HTML. Lifting its limits requires full access.
-  'artifact-unrestrict': { what: "Lifting the restriction of a page made with someone else's template", panel: 'read the page, then lift it from the page' },
+  // An artifact made with someone else's template contains their HTML. Lifting its limits requires full access.
+  'artifact-unrestrict': { what: "Lifting the restriction of an artifact made with someone else's template", panel: 'read it, then lift it from its page' },
 };
 
 // Sharing delegates individual artifacts and folders. Connecting accounts, sending live connector rows, installing
@@ -262,10 +274,12 @@ export function personOnlyRefusal(
   if (act === 'agent-plugin' && agentMayChangePlugin(agent, options.plugin)) return null;
   if (act === 'type-install' && options.officialTemplate === true) return null;
   const text = ACT_TEXT[act];
+  const inside = `${text.what} is the person's decision, and this command runs inside an agent session (${agent.harness}: ${agent.variable} is set), so it was not done.`;
+  if (currentHost()) return `Only the person can do this.\n${inside}\n${personStep(hostPlaceOf(act), 'do it', '')}`;
   const scope = PERSON_ONLY.has(act) ? 'Only the person can do this.'
     : `This requires ${SHARE_ACTIONS.has(act) ? 'Allow sharing or Full access' : 'Full access'} in Settings → Access & limits → Agent permissions.`;
   return (
-    `${scope}\n${text.what} is the person's decision, and this command runs inside an agent session (${agent.harness}: ${agent.variable} is set), so it was not done.\n` +
+    `${scope}\n${inside}\n` +
     `Ask the person to ${text.panel}, or to run \`${options.command}\` in their own terminal.`
   );
 }
@@ -302,6 +316,6 @@ export function saidYes(answer: string): boolean {
 
 /** What `open-artifacts publish` prints when a dashboard went up without its rows. */
 export function dataLeftOut(id: string, choice: 'no-terminal' | 'agent'): string {
-  const how = `Its live data was not published: the page there shows no figures until the person publishes the data, from the dashboard's Share panel ("Publish its data") or with \`open-artifacts publish ${id}\` in their own terminal, which asks.`;
+  const how = `Its live data was not published: the page there shows no figures until the person publishes the data${currentHost() ? '' : `, from the dashboard's Share panel ("Publish its data") or with \`open-artifacts publish ${id}\` in their own terminal, which asks`}.`;
   return choice === 'agent' ? `${how} Publishing connector rows from an agent session requires full access and an explicit --data request with open-artifacts share.` : how;
 }

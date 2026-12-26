@@ -39,6 +39,7 @@ import {
   type MediaTestResult,
 } from '@openartifactsai/protocol';
 import type { PersonAct } from './agent-session.ts';
+import { placeName } from './person-step.ts';
 import { toolSourceLentLimit } from './media/tool-source.ts';
 
 /** What the command is given by the CLI. */
@@ -119,7 +120,7 @@ export function mediaListText(list: MediaListResponse): string {
       lines.push(`  ${s.name}: ${s.label}, ${what}, ${s.kinds.join('/')}, ${key}${s.remote ? ', sends to a service' : ', on this computer'}`);
     }
   } else {
-    lines.push('No media sources yet. Add one: open-artifacts media add <name> --provider <p> --key-env <VAR>, or in Settings → Models on the home page.');
+    lines.push(`No media sources yet. Add one: open-artifacts media add <name> --provider <p> --key-env <VAR>, or in ${placeName('settings', 'Settings → Models on the home page')}.`);
   }
   for (const s of list.suggestions) lines.push(`Suggestion: $${s.env} is set; open-artifacts media add ${s.provider} --provider ${s.provider} --key-env ${s.env} would make ${s.label} answer ${s.kind}.`);
   lines.push('');

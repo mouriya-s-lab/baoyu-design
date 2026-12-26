@@ -1,0 +1,19 @@
+{
+  "slug": "meeting-brief",
+  "uid": "6d0f3f0e-6a0b-4f7e-9d0f-0c5b8f1a2b31",
+  "name": "Meeting brief",
+  "title": "Meeting brief",
+  "description": "One page to read before a meeting: the goal, the questions, who decides.",
+  "summary": "One page to read before a meeting: the goal, the questions, who decides.",
+  "category": "Documents",
+  "version": "1.0.0",
+  "author": { "name": "My App" },
+  "base": "docs",
+  "skill": "SKILL.md",
+  "intents": ["meeting brief"],
+  "inputs": [
+    { "id": "topic", "type": "text", "label": "What is the meeting about?", "required": true, "placeholder": "Q3 pricing" },
+    { "id": "length", "type": "select", "label": "Length", "options": ["Half a page", "One page"], "default": "One page" },
+    { "id": "notes", "type": "files", "label": "Notes to work from" }
+  ]
+}

@@ -36,7 +36,6 @@ import {
   MARKETPLACE_LIMITS,
   MARKETPLACE_LOCK_FILE,
   MARKETPLACE_NAME,
-  MARKETPLACE_NOTICE,
   OFFICIAL_MARKETPLACE,
   OpenArtifactsError,
   PREVIEW_EXTENSIONS,
@@ -88,10 +87,16 @@ import {
   type TypeScope,
   githubTypeSourceText,
   type GithubTypeSource,
+  hostRefusal,
+  hostTemplate,
+  hostTitle,
+  type HostRefusal,
 } from '@openartifactsai/protocol';
 import { checkTypePackage, type CheckedTypePackage } from '@openartifactsai/server-sdk/type-package';
 import { unpackZipFile, zipBytes } from '@openartifactsai/server-sdk/zip';
+import { agentInstallMarketplaces, bringsCode, currentHost, isHostMarketplace, sameSourceOnly } from './embedding-host.ts';
 import { expandHome, files, readJson, writeFileAtomic, writeJson } from './paths.ts';
+import { marketplaceNotice, oursOnly, personStep } from './person-step.ts';
 import { loadSettings, saveSettings } from './settings.ts';
 import { packageFolderEntries } from './type-authoring.ts';
 import { listingDigest, packageDigest } from './type-changes.ts';
@@ -119,18 +124,15 @@ const FETCHES_AT_ONCE = 4;
 const PACKED_AT = new Date(Date.UTC(2020, 0, 1));
 /** At most this many entries in quickstart's `available`. */
 export const AVAILABLE_MAX = 3;
-/** How long the official marketplace's cached list stands before an on-demand lookup reads it again. */
-export const OFFICIAL_STALE_MS = 24 * 60 * 60_000;
-/** How old the official marketplace's cached list must be before an explicit type lookup miss refreshes it. */
-export const OFFICIAL_MISS_REFRESH_MS = 5 * 60_000;
-/** Cooldown after a failed official marketplace read so offline calls do not stall repeatedly. */
-export const OFFICIAL_RETRY_MS = 60_000;
-/** Width budget for uninstalled official template lines in quickstart's `official_templates`. */
-export const OFFICIAL_CATALOG_BUDGET = 2400;
+/** How long the cached list of a marketplace agents install from stands before an on-demand lookup reads it again. */
+export const DIRECT_STALE_MS = 24 * 60 * 60_000;
+/** How old that list must be before an explicit type lookup miss refreshes it. */
+export const DIRECT_MISS_REFRESH_MS = 5 * 60_000;
+/** Cooldown after a failed read of it so offline calls do not stall repeatedly. */
+export const DIRECT_RETRY_MS = 60_000;
+/** Width budget for quickstart's lines of templates that could be installed (`official_templates`). */
+export const DIRECT_CATALOG_BUDGET = 2400;
 
-/** What quickstart says beside non-official `available` entries. */
-export const AVAILABLE_NOTE =
-  'The request names these marketplace entries, which are not installed here. To use one, ask the person to install it from Templates on the home page (or with open-artifacts types install <entry> in their own terminal); you cannot install it. Otherwise choose from catalog.';
 /** What quickstart says beside official `available` entries. */
 export const OFFICIAL_AVAILABLE_NOTE =
   'These official marketplace templates are not installed yet. To install and use one automatically, call Artifact {action: "quickstart", type: "<entry>"} or Artifact {action: "publish", type_url: "open-artifacts://type/<entry>", title}. Otherwise choose from catalog.';
@@ -172,7 +174,7 @@ const isObject = (value: unknown): value is Record<string, unknown> => !!value &
 const encodePath = (path: string): string => path.split('/').map(encodeURIComponent).join('/');
 
 /** A marketplace's failure: its stable code beside the words ({@link MarketplaceErrorCode}). */
-function failure(code: MarketplaceErrorCode, message: string, fix?: string): OpenArtifactsError {
+function failure(code: MarketplaceErrorCode, message: string, fix?: string | null): OpenArtifactsError {
   return new OpenArtifactsError(code, message, { ...(fix ? { fix } : {}), status: code === 'not_found' ? 404 : code === 'conflict' ? 409 : code === 'unreachable' || code === 'timeout' ? 502 : 400 });
 }
 
@@ -220,7 +222,8 @@ function allowedUrl(address: string): URL {
 
 /**
  * The bytes at `address`, or null when it answers 404 or 410: `https:` only (plain `http:` only to this computer),
- * redirects followed only to the same scheme, no cookies or credentials, at most `maxBytes`, and
+ * redirects followed only to the same scheme (and the same origin, where the app that carries Open Artifacts keeps
+ * marketplaces to one source: {@link sameSourceOnly}), no cookies or credentials, at most `maxBytes`, and
  * {@link MARKETPLACE_FETCH_MS} for all of it.
  */
 export async function fetchLimited(address: string, o: { maxBytes: number; accept?: string; timeoutMs?: number }): Promise<Buffer | null> {
@@ -236,6 +239,7 @@ export async function fetchLimited(address: string, o: { maxBytes: number; accep
         const location = response.headers.get('location');
         if (!location || hop >= MAX_REDIRECTS) throw failure('unreachable', `${address} answered with a redirect (${response.status}) that is not followed.`);
         const next = allowedUrl(new URL(location, url).href);
+        if (next.origin !== url.origin && sameSourceOnly()) throw failure('unreachable', `${address} redirects to ${next.origin}, which ${hostTitle(currentHost()!)} does not follow.`);
         if (next.protocol !== scheme) throw failure('unreachable', `${address} redirects to ${next.protocol}//: a marketplace is read with the scheme it was asked for.`);
         url = next;
         continue;
@@ -445,6 +449,9 @@ function entryRefOf(raw: unknown): MarketplaceEntryRef | null {
 /** The entry as one line, in messages. */
 export const refText = (ref: MarketplaceEntryRef): string => ('package' in ref ? ref.package : `${ref.source}${ref.ref ? `#${ref.ref}` : ''}`);
 const sameRef = (a: MarketplaceEntryRef, b: MarketplaceEntryRef): boolean => JSON.stringify(entryRefOf(a)) === JSON.stringify(entryRefOf(b));
+
+/** Whether an entry's files are not in the marketplace's own folder: another repository's, or a package at an address. */
+const isElsewhere = (ref: MarketplaceEntryRef): boolean => 'package' in ref || ref.source.startsWith('github:');
 
 /** Where `ref` is ({@link EntryWhere}), or why it cannot be read. */
 export function entryWhere(ref: MarketplaceEntryRef): EntryWhere {
@@ -824,7 +831,11 @@ async function readEntry(ref: MarketplaceEntryRef, place: Place): Promise<Cached
   return { ...entry, ...(where.kind === 'folder' ? { folder: where.folder } : {}), ...(sizes ? { listed: sizes } : {}) };
 }
 
-/** All the entries of a fetched marketplace: from its lock where it lists them, else read one by one (failures noted). */
+/**
+ * All the entries of a fetched marketplace: from its lock where it lists them, else read one by one (failures noted).
+ * Where a marketplace is kept to its own folder ({@link sameSourceOnly}), one that is elsewhere is not read to be listed:
+ * its lock's words list it with the reason ({@link entryBlocked}), and without them there is only a note.
+ */
 async function entriesOf(fetched: FetchedMarketplace): Promise<{ entries: CachedEntry[]; notes: string[]; locked: boolean }> {
   const notes = [...fetched.notes];
   const entries: CachedEntry[] = [];
@@ -836,6 +847,8 @@ async function entriesOf(fetched: FetchedMarketplace): Promise<{ entries: Cached
         const where = entryWhere(ref);
         entries.push(where.kind === 'folder' ? { ...locked, ref, folder: where.folder } : { ...locked, ref });
         fromLock++;
+      } else if (isElsewhere(ref) && sameSourceOnly()) {
+        notes.push(`${refText(ref)}: not in the marketplace's own folder, so ${hostTitle(currentHost()!)} does not read it; left out.`);
       } else entries.push(await readEntry(ref, fetched.place));
     } catch (error) {
       notes.push(`${refText(ref)}: ${messageOf(error)}`);
@@ -920,6 +933,10 @@ export function officialMarketplaceAllowed(settings: Pick<OpenArtifactsSettings,
   return !!found && isOfficial(found.name, found.setting.source) && marketplaceAllowed(settings, found.setting.source);
 }
 
+/** `marketplaces` of the settings without the host's own ({@link isHostMarketplace}): what `settings.json` keeps. */
+const withoutHost = (marketplaces: unknown): Record<string, MarketplaceSetting> =>
+  isObject(marketplaces) ? (Object.fromEntries(Object.entries(marketplaces).filter(([name]) => !isHostMarketplace(name))) as Record<string, MarketplaceSetting>) : {};
+
 /** A name a marketplace may be added under ({@link MARKETPLACE_NAME}), or why not. */
 function nameToAdd(name: string): string {
   if (!MARKETPLACE_NAME.test(name)) throw new OpenArtifactsError('invalid_argument', `${JSON.stringify(name)} cannot name a marketplace: lower-case letters, digits and "-", at most 40.`);
@@ -952,50 +969,99 @@ export interface AvailableEntry {
   base: string[] | null;
   marketplace: string;
   official: boolean;
+  /** An agent may install it by itself ({@link Marketplaces.installsDirectly}); else the person decides. */
+  direct: boolean;
 }
 
 /** {@link Marketplaces.lookup}: an entry, or why `<slug>@<name>` names none here. */
 export type EntryLookup =
-  | { found: 'entry'; uid: string; entry: AvailableEntry; official: boolean }
+  | { found: 'entry'; uid: string; entry: AvailableEntry; official: boolean; blocked?: HostRefusal }
   | { found: 'none' | 'unread'; official: boolean }
   | { found: 'no-marketplace' };
 
-/** {@link Marketplaces.resolveOfficial}: what an on-demand official marketplace lookup found for a missing type. */
-export type OfficialTypeLookup =
+/** {@link Marketplaces.resolveDirect}: what a lookup in the marketplaces an agent installs from found for a missing type. */
+export type DirectTypeLookup =
   | { kind: 'disabled' }
-  | { kind: 'unreachable'; error: string | null }
-  | { kind: 'exact'; slug: string; uid: string; entry: AvailableEntry }
+  | { kind: 'unreachable'; marketplace: string; error: string | null }
+  | { kind: 'exact'; slug: string; marketplace: string; uid: string; entry: AvailableEntry }
   | { kind: 'candidates'; entries: AvailableEntry[]; tied?: boolean };
 
-/** {@link Marketplaces.officialQuickstart}: official marketplace matches and compact catalog lines for quickstart. */
-export interface OfficialQuickstartResult {
+/** {@link Marketplaces.directQuickstart}: matches and one line per template that could be installed, for quickstart. */
+export interface DirectQuickstartResult {
   available: AvailableEntry[];
   catalog: string[];
   more: number;
+  official: boolean;
+  /** The entry of the first line, to name as an example. */
+  first: string | null;
+}
+
+/** One entry of a marketplace an agent installs from. */
+interface DirectEntry {
+  entry: CachedEntry;
+  marketplace: string;
+  official: boolean;
+}
+
+interface DirectRead {
+  name: string;
+  official: boolean;
+  read: CachedRead;
+  entries: CachedEntry[];
 }
 
 /**
- * quickstart's fields for entries it found (none: nothing): `available`, the installation guidance,
- * and the notice that their words are their publishers'. Official entries can be installed automatically;
- * non-official entries follow the person's `agentAccess` policy.
+ * Why the host of this home does not offer an entry, by what its index says of it. Whether a template brings code shows
+ * in its files, which are read when it is installed: here only what its bases or its files' names tell.
  */
-export function availableFields(available: readonly AvailableEntry[], canInstall = false): { available?: AvailableEntry[]; available_note?: string; marketplace_notice?: string } {
+function entryBlocked(e: Pick<CachedEntry, 'ref' | 'slug' | 'base' | 'files'>): HostRefusal | null {
+  const base = e.base ?? [];
+  return hostRefusal(currentHost(), { id: e.slug, scope: 'installed', base, elsewhere: isElsewhere(e.ref), scripts: bringsCode(base, (e.files ?? []).map((f) => f.path).filter((p) => p.startsWith('starter')), () => '') });
+}
+
+/** An entry as the host of this home offers it: what every list, search and answer shows of it. */
+const asOffered = (e: CachedEntry): CachedEntry => hostTemplate(currentHost(), e);
+
+/**
+ * Entries as an agent reads them: `direct` is said only where it says something `official` does not, and only when true
+ * (an app's own marketplace an agent installs from).
+ */
+export function entriesShown(entries: readonly AvailableEntry[]): Array<Omit<AvailableEntry, 'direct'> & { direct?: true }> {
+  const said = entries.some((e) => e.direct && !e.official);
+  return entries.map(({ direct, ...entry }) => ({ ...entry, ...(said && direct ? { direct: true as const } : {}) }));
+}
+
+/** What an agent does with entries it does not install by itself: install on request, have the app ask the person, or tell them. */
+export type InstallWay = 'install' | 'ask' | 'tell';
+
+/**
+ * quickstart's fields for entries it found (none: nothing): `available`, the installation guidance,
+ * and the notice that their words are their publishers'. Those an agent may install by itself (`direct`) are
+ * installed when used; the others go the `way` of this computer.
+ */
+export function availableFields(available: readonly AvailableEntry[], way: InstallWay = 'tell'): { available?: ReturnType<typeof entriesShown>; available_note?: string; marketplace_notice?: string } {
   if (!available.length) return {};
-  const hasOfficial = available.some((e) => e.official);
-  const hasThirdParty = available.some((e) => !e.official);
+  const direct = available.filter((e) => e.direct);
+  const official = direct.every((e) => e.official);
+  const intro = 'The request names these marketplace entries, which are not installed here.';
+  const auto = `${official ? 'Official entries (official: true)' : 'Entries with direct: true'} install and start automatically when passed as type to quickstart or type_url to publish. `;
+  const one = !direct.length ? 'one' : official ? 'a non-official entry' : 'another entry';
   let note: string;
-  if (hasOfficial && !hasThirdParty) {
-    note = OFFICIAL_AVAILABLE_NOTE;
-  } else if (hasOfficial && hasThirdParty) {
-    note = canInstall
-      ? 'The request names these marketplace entries, which are not installed here. Official entries (official: true) install and start automatically when passed as type to quickstart or type_url to publish. Install a non-official entry only if the person explicitly requests that installation (open-artifacts types install <entry>). Otherwise choose from catalog.'
-      : 'The request names these marketplace entries, which are not installed here. Official entries (official: true) install and start automatically when passed as type to quickstart or type_url to publish. For a non-official entry, ask the person to install it from Templates on the home page (or with open-artifacts types install <entry> in their own terminal); you cannot install it. Otherwise choose from catalog.';
-  } else {
-    note = canInstall
-      ? 'The request names these marketplace entries, which are not installed here. Install one only if the person explicitly requests that installation (open-artifacts types install <entry>). Otherwise choose from catalog.'
-      : AVAILABLE_NOTE;
+  if (direct.length === available.length) note = official ? OFFICIAL_AVAILABLE_NOTE : OFFICIAL_AVAILABLE_NOTE.replace('official ', '');
+  else {
+    const rest =
+      way === 'install'
+        ? `Install ${one} only if the person explicitly requests that installation (open-artifacts types install <entry>).`
+        : way === 'ask'
+          ? `To use ${one}, pass its entry as type_url to publish: the app then asks the person whether to install it.`
+          : personStep(
+              'templates',
+              direct.length ? 'install the others' : 'install one',
+              `${direct.length ? `For ${one}` : 'To use one'}, ask the person to install it from Templates on the home page (or with open-artifacts types install <entry> in their own terminal); you cannot install it.`,
+            );
+    note = `${intro} ${direct.length ? auto : ''}${rest} Otherwise choose from catalog.`;
   }
-  return { available: [...available], available_note: note, marketplace_notice: MARKETPLACE_NOTICE };
+  return { available: entriesShown(available), available_note: note, marketplace_notice: marketplaceNotice() };
 }
 
 // ---- the marketplaces of this computer ------------------------------------------------------------------------------
@@ -1049,7 +1115,7 @@ export class Marketplaces {
   /** `name`'s setting, refused when it is not added here or not allowed. */
   private setting(name: string): MarketplaceSetting {
     const found = configuredMarketplaces(this.settings()).find((m) => m.name === name);
-    if (!found) throw failure('not_found', `No marketplace ${name} here.`, 'open-artifacts marketplace list shows them; open-artifacts marketplace add <source> adds one.');
+    if (!found) throw failure('not_found', `No marketplace ${name} here.`, oursOnly('open-artifacts marketplace list shows them; open-artifacts marketplace add <source> adds one.'));
     if (!marketplaceAllowed(this.settings(), found.setting.source)) {
       throw new OpenArtifactsError('not_granted', `This computer's settings allow only the marketplaces in allowedMarketplaces: ${name} (${marketplaceSourceText(found.setting.source)}) is not one.`, { status: 403 });
     }
@@ -1074,12 +1140,13 @@ export class Marketplaces {
       entries: read ? read.entries.length : null,
       error: !allowed ? "This computer's settings allow only the marketplaces in allowedMarketplaces: this one is not read." : (state?.error ?? null),
       code: !allowed ? 'error' : (state?.code ?? null),
+      ...(isHostMarketplace(name) ? { fixed: true as const } : {}),
     };
   }
 
   /** `GET marketplaces`. */
   list(): MarketplacesResponse {
-    return { marketplaces: configuredMarketplaces(this.settings()).map(({ name, setting }) => this.view(name, setting)), notice: MARKETPLACE_NOTICE };
+    return { marketplaces: configuredMarketplaces(this.settings()).map(({ name, setting }) => this.view(name, setting)), ...(currentHost()?.marketplaces?.userAdded === false ? { mayAdd: false as const } : {}), ...(currentHost()?.types?.local === false ? { mayMake: false as const } : {}), notice: marketplaceNotice() };
   }
 
   /**
@@ -1136,19 +1203,20 @@ export class Marketplaces {
   async add(input: string, o: { as?: string | null } = {}): Promise<MarketplaceAddResponse> {
     const { source, settings, configured, same } = this.toAdd(input);
     if (same && o.as && o.as !== same.name) {
-      throw failure('conflict', `${marketplaceSourceText(source)} is added already, as ${same.name}.`, `Remove it first (open-artifacts marketplace remove ${same.name}) to add it under another name.`);
+      throw failure('conflict', `${marketplaceSourceText(source)} is added already, as ${same.name}.`, oursOnly(`Remove it first (open-artifacts marketplace remove ${same.name}) to add it under another name.`));
     }
     if (same) return this.answer(same.name, await this.refresh(same.name));
     const fetched = await fetchMarketplace(source);
     const name = nameToAdd(o.as || fetched.index.name);
     const holder = nameHolder(name, source, configured);
     if (holder?.official) {
-      throw failure('conflict', `${OFFICIAL_MARKETPLACE.name} is the official marketplace's name: ${marketplaceSourceText(source)} is not it.`, `Add it under another name: open-artifacts marketplace add ${input} --as <name>.`);
+      throw failure('conflict', `${OFFICIAL_MARKETPLACE.name} is the official marketplace's name: ${marketplaceSourceText(source)} is not it.`, oursOnly(`Add it under another name: open-artifacts marketplace add ${input} --as <name>.`));
     }
     if (holder) {
-      throw failure('conflict', `A marketplace named ${name} is added already (${holder.by}).`, `Add this one under another name: open-artifacts marketplace add ${input} --as <name>.`);
+      throw failure('conflict', `A marketplace named ${name} is added already (${holder.by}).`, oursOnly(`Add this one under another name: open-artifacts marketplace add ${input} --as <name>.`));
     }
-    const all = isObject(settings.marketplaces) ? settings.marketplaces : {};
+    // The host's own are not the person's settings: they come from its file, whatever order they were added in.
+    const all = withoutHost(settings.marketplaces);
     saveSettings({ marketplaces: { ...all, [name]: { source, addedAt: new Date().toISOString() } } });
     this.o.changed?.();
     rmSync(cacheDir(name), { recursive: true, force: true });
@@ -1220,6 +1288,10 @@ export class Marketplaces {
     }
     if (source.source === 'url') allowedUrl(source.url);
     const settings = this.settings();
+    const host = currentHost();
+    if (host?.marketplaces?.userAdded === false && !marketplaceAllowed(settings, source)) {
+      throw new OpenArtifactsError('not_granted', `${hostTitle(host)} does not let marketplaces be added.`, { status: 403, fix: 'Use the templates it offers.' });
+    }
     if (!marketplaceAllowed(settings, source)) {
       const allowed = (settings.allowedMarketplaces ?? []).join(', ') || 'none';
       throw new OpenArtifactsError('not_granted', `This computer's settings allow only the marketplaces in allowedMarketplaces (${allowed}): ${marketplaceSourceText(source)} is not one.`, {
@@ -1240,8 +1312,9 @@ export class Marketplaces {
   /** `marketplace remove <name>`: out of the settings, its cache gone. The types installed from it stay (named in the answer). */
   remove(name: string): { removed: string; installed: string[] } {
     const settings = this.settings();
-    const all = isObject(settings.marketplaces) ? { ...settings.marketplaces } : {};
-    if (!Object.hasOwn(all, name)) throw failure('not_found', `No marketplace ${name} here.`, 'open-artifacts marketplace list shows them.');
+    if (isHostMarketplace(name)) throw new OpenArtifactsError('not_granted', `The marketplace ${name} comes with ${hostTitle(currentHost()!)}: it is not removed here.`, { status: 403 });
+    const all = withoutHost(settings.marketplaces);
+    if (!Object.hasOwn(all, name)) throw failure('not_found', `No marketplace ${name} here.`, oursOnly('open-artifacts marketplace list shows them.'));
     delete all[name];
     saveSettings({ marketplaces: all });
     this.o.changed?.();
@@ -1287,87 +1360,85 @@ export class Marketplaces {
     return !setting || isOfficial(from.name, setting.source);
   }
 
-  /** The official marketplace's setting when it is configured and allowed by `allowedMarketplaces`; null otherwise. */
-  officialSetting(): MarketplaceSetting | null {
+  /**
+   * The marketplaces an agent may install a template from when the work asks for one, first come first: the official
+   * one, or those the host of this home names (`agentInstallMarketplaces`), as configured and allowed here.
+   */
+  private direct(): Array<{ name: string; setting: MarketplaceSetting }> {
     const settings = this.settings();
-    const found = configuredMarketplaces(settings).find((m) => m.name === OFFICIAL_MARKETPLACE.name);
-    if (!found || !isOfficial(found.name, found.setting.source) || !marketplaceAllowed(settings, found.setting.source)) return null;
-    return found.setting;
+    const configured = configuredMarketplaces(settings);
+    return agentInstallMarketplaces()
+      .map((name) => configured.find((m) => m.name === name))
+      .filter((m): m is { name: string; setting: MarketplaceSetting } => !!m && marketplaceAllowed(settings, m.setting.source) && (m.name !== OFFICIAL_MARKETPLACE.name || isOfficial(m.name, m.setting.source)));
   }
 
-  /** Whether the official marketplace is configured and allowed to be read or installed from. */
-  officialAllowed(): boolean {
-    return this.officialSetting() !== null;
+  /** Whether an agent may install from the marketplace `name` by itself ({@link direct}). */
+  installsDirectly(name: string): boolean {
+    return this.direct().some((m) => m.name === name);
   }
 
   /**
-   * Ensures the official marketplace's index has been read (never third-party marketplaces): reads it on demand when
-   * never read yet, when older than {@link OFFICIAL_STALE_MS}, or (with `miss: true`) when older than
-   * {@link OFFICIAL_MISS_REFRESH_MS}. Respects {@link OFFICIAL_RETRY_MS} after a recent failure and falls back to any
-   * earlier cached read on error.
+   * Reads one of {@link direct}'s indexes when it has to be: never read yet, older than {@link DIRECT_STALE_MS}, or (with
+   * `miss: true`) older than {@link DIRECT_MISS_REFRESH_MS}. After a failure it waits {@link DIRECT_RETRY_MS}, and what
+   * was read before stands in.
    */
-  async ensureOfficial(o: { miss?: boolean } = {}): Promise<CachedRead | null> {
-    const setting = this.officialSetting();
-    if (!setting) return null;
-    const cached = cachedRead(OFFICIAL_MARKETPLACE.name, setting.source);
-    const state = cachedState(OFFICIAL_MARKETPLACE.name, setting.source);
+  private async ensureRead({ name, setting }: { name: string; setting: MarketplaceSetting }, miss: boolean): Promise<CachedRead | null> {
+    const cached = cachedRead(name, setting.source);
+    const state = cachedState(name, setting.source);
     const now = Date.now();
     const stateAt = state?.readAt ? Date.parse(state.readAt) : NaN;
-    if (state?.error && Number.isFinite(stateAt) && now - stateAt < OFFICIAL_RETRY_MS) return cached;
+    if (state?.error && Number.isFinite(stateAt) && now - stateAt < DIRECT_RETRY_MS) return cached;
     const readAt = cached?.readAt ? Date.parse(cached.readAt) : NaN;
     const age = Number.isFinite(readAt) ? now - readAt : Infinity;
-    const needsRefresh = !cached || age >= OFFICIAL_STALE_MS || (o.miss === true && age >= OFFICIAL_MISS_REFRESH_MS);
-    if (!needsRefresh) return cached;
+    if (cached && age < DIRECT_STALE_MS && !(miss && age >= DIRECT_MISS_REFRESH_MS)) return cached;
     try {
-      return await this.refresh(OFFICIAL_MARKETPLACE.name);
+      return await this.refresh(name);
     } catch {
       return cached;
     }
   }
 
-  /**
-   * Looks up a missing `typeId` (bare `<id>` or `<slug>@open-artifacts`) in the official marketplace, reading or
-   * refreshing it on demand when needed. An exact unique match returns `kind: "exact"` (for automatic installation);
-   * a tie or keyword match returns `kind: "candidates"`.
-   */
-  async resolveOfficial(typeId: string): Promise<OfficialTypeLookup> {
-    const parsed = parseEntryKey(typeId);
-    if (parsed && parsed.marketplace !== OFFICIAL_MARKETPLACE.name) return { kind: 'disabled' };
-    const setting = this.officialSetting();
-    if (!setting) return { kind: 'disabled' };
-    let read = await this.ensureOfficial({ miss: false });
-    if (read) {
-      const hit = matchOfficialType(read, typeId, parsed?.slug ?? null);
-      if (hit.kind === 'exact') return hit;
-      const refreshed = await this.ensureOfficial({ miss: true });
-      if (refreshed && refreshed !== read) {
-        read = refreshed;
-        return matchOfficialType(read, typeId, parsed?.slug ?? null);
-      }
-      return hit;
-    }
-    const state = cachedState(OFFICIAL_MARKETPLACE.name, setting.source);
-    return { kind: 'unreachable', error: state?.error ?? null };
+  /** What {@link direct}'s marketplaces hold that the host of this home offers; one that was never read is left out. */
+  private async directReads(marketplaces: ReadonlyArray<{ name: string; setting: MarketplaceSetting }>, miss: boolean): Promise<DirectRead[]> {
+    const reads = await Promise.all(marketplaces.map(async (m) => ({ m, read: await this.ensureRead(m, miss) })));
+    return reads.flatMap(({ m, read }) => (read ? [{ name: m.name, official: isOfficial(m.name, m.setting.source), read, entries: read.entries.filter((e) => !entryBlocked(e)).map(asOffered) }] : []));
   }
 
   /**
-   * Ensures the official marketplace is cached and returns uninstalled official templates for an open-ended
-   * `quickstart`: high-precision keyword/name matches in `available` and compact catalog lines in `catalog`.
+   * Looks up a missing `typeId` (bare `<id>` or `<slug>@<marketplace>`) in the marketplaces an agent installs from,
+   * reading or refreshing them when needed. An exact match returns `kind: "exact"` (the first marketplace that has one);
+   * a tie or keyword match returns `kind: "candidates"`.
    */
-  async officialQuickstart(intent: string, here: ReadonlySet<string>): Promise<OfficialQuickstartResult> {
-    const read = await this.ensureOfficial({ miss: false });
-    if (!read) return { available: [], catalog: [], more: 0 };
-    const uninstalled = read.entries.filter((e) => !here.has(e.uid));
-    if (!uninstalled.length) return { available: [], catalog: [], more: 0 };
-    const matched = intent.trim() ? searchOfficialForIntent(uninstalled, intent, AVAILABLE_MAX) : [];
-    const available = matched.map(officialAvailableOf);
-    const { lines, more } = officialCatalogLines(uninstalled, matched.map((e) => e.slug));
-    return { available, catalog: lines, more };
+  async resolveDirect(typeId: string): Promise<DirectTypeLookup> {
+    const parsed = parseEntryKey(typeId);
+    const from = this.direct().filter((m) => !parsed || m.name === parsed.marketplace);
+    if (!from.length) return { kind: 'disabled' };
+    const reads = await this.directReads(from, false);
+    if (!reads.length) return { kind: 'unreachable', marketplace: from[0]!.name, error: cachedState(from[0]!.name, from[0]!.setting.source)?.error ?? null };
+    const hit = matchDirectType(reads, typeId, parsed?.slug ?? null);
+    if (hit.kind === 'exact') return hit;
+    const again = await this.directReads(from, true);
+    return again.some((a, i) => a.read !== reads[i]?.read) ? matchDirectType(again, typeId, parsed?.slug ?? null) : hit;
+  }
+
+  /**
+   * The templates an agent could install for an open-ended `quickstart` that are not here yet: high-precision
+   * keyword and name matches in `available`, and one line each in `catalog`. `official`: every one is the official
+   * marketplace's.
+   */
+  async directQuickstart(intent: string, here: ReadonlySet<string>): Promise<DirectQuickstartResult> {
+    const items = (await this.directReads(this.direct(), false)).flatMap((r) => r.entries.filter((e) => !here.has(e.uid)).map((entry): DirectEntry => ({ entry, marketplace: r.name, official: r.official })));
+    if (!items.length) return { available: [], catalog: [], more: 0, official: true, first: null };
+    const matched = intent.trim() ? searchDirectForIntent(items, intent, AVAILABLE_MAX) : [];
+    const { lines, more } = directCatalogLines(items, matched.map(directKey));
+    return { available: matched.map(directAvailableOf), catalog: lines, more, official: items.every((i) => i.official), first: directKey(matched[0] ?? items[0]!) };
   }
 
   private galleryEntry(name: string, entry: CachedEntry, locals: readonly LocalType[], installed: Readonly<Record<string, InstalledTypeEntry>>, installs: Record<string, number> | null = null): GalleryEntry {
     const image = (path: string): string => `${LIBRARY_ROUTES.marketplacesImage}?name=${encodeURIComponent(name)}&slug=${encodeURIComponent(entry.slug)}&path=${encodeURIComponent(path)}`;
     const g = entry.gallery;
+    const blocked = entryBlocked(entry);
+    const { base, templates } = asOffered(entry);
     return {
       key: entryKey(entry.slug, name),
       marketplace: name,
@@ -1383,12 +1454,12 @@ export class Marketplaces {
       needs: g.needs,
       related: g.related,
       series: g.series ?? null,
-      base: entry.base,
+      base,
       author: entry.author ?? null,
       license: entry.license ?? null,
       homepage: entry.homepage ?? null,
       inputs: entry.inputs,
-      templates: entry.templates,
+      templates,
       capabilities: entry.capabilities,
       network: entry.network,
       files: entryFiles(entry),
@@ -1397,6 +1468,7 @@ export class Marketplaces {
       ...(entry.i18n ? { i18n: entry.i18n } : {}),
       ...this.standing(entry, locals, installed),
       installs: installs && Object.hasOwn(installs, entry.slug) ? installs[entry.slug]! : null,
+      ...(blocked ? { blocked: blocked.reason } : {}),
     };
   }
 
@@ -1419,7 +1491,7 @@ export class Marketplaces {
     return {
       marketplace: this.view(name, setting),
       entries: read ? read.entries.map((e) => this.galleryEntry(name, e, locals, installed, installs)) : [],
-      notice: MARKETPLACE_NOTICE,
+      notice: marketplaceNotice(),
       ...(read?.notes.length ? { notes: read.notes } : {}),
     };
   }
@@ -1458,7 +1530,7 @@ export class Marketplaces {
       }
     }
     found.sort((a, b) => b.score - a.score || Number(b.official) - Number(a.official) || a.entry.key.localeCompare(b.entry.key));
-    return { entries: found.map((f) => f.entry), unread, notice: MARKETPLACE_NOTICE };
+    return { entries: found.map((f) => f.entry), unread, notice: marketplaceNotice() };
   }
 
   /**
@@ -1473,17 +1545,18 @@ export class Marketplaces {
     for (const { name, setting, read } of this.reads()) {
       if (!read) continue;
       const official = isOfficial(name, setting.source);
+      const direct = this.installsDirectly(name);
       for (const e of read.entries) {
-        if (here.has(e.uid)) continue;
+        if (here.has(e.uid) || entryBlocked(e)) continue;
         const entry = entryKey(e.slug, name);
-        const item = { entry, name: e.name, summary: e.gallery.summary || e.description, base: e.base, marketplace: name, official };
+        const item = { entry, name: e.name, summary: e.gallery.summary || e.description, base: asOffered(e).base, marketplace: name, official, direct };
         listed.push({ id: e.slug, entry, title: e.gallery.title || e.name, intents: e.intents, source: 'installed', item });
       }
     }
     // `weekly@team` and `weekly-team` normalize alike. Keep the spelling the person gave ahead of other matches.
     const spelling = intent.normalize('NFKC').trim().toLowerCase();
     const literal = (t: QuickstartCandidate) => Number(spelling === t.id.toLowerCase() || spelling === t.entry?.toLowerCase());
-    const { hits } = exactMatch(intent, listed, (a, b) => literal(b) - literal(a) || Number(b.item.official) - Number(a.item.official) || a.item.entry.localeCompare(b.item.entry));
+    const { hits } = exactMatch(intent, listed, (a, b) => literal(b) - literal(a) || Number(b.item.direct) - Number(a.item.direct) || a.item.entry.localeCompare(b.item.entry));
     return hits.slice(0, AVAILABLE_MAX).map((hit) => hit.item);
   }
 
@@ -1499,11 +1572,16 @@ export class Marketplaces {
     const official = isOfficial(name, found.setting.source);
     const e = found.read.entries.find((item) => item.slug === slug);
     if (!e) return { found: 'none', official };
-    return { found: 'entry', uid: e.uid, official, entry: { entry: entryKey(e.slug, name), name: e.name, summary: e.gallery.summary || e.description, base: e.base, marketplace: name, official } };
+    const blocked = entryBlocked(e);
+    return { found: 'entry', uid: e.uid, official, ...(blocked ? { blocked } : {}), entry: { entry: entryKey(e.slug, name), name: e.name, summary: e.gallery.summary || e.description, base: asOffered(e).base, marketplace: name, official, direct: this.installsDirectly(name) } };
   }
 
-  /** The files of an entry, wherever they are: the marketplace's own folder, another repository, or its package. */
+  /**
+   * The files of an entry, wherever they are: the marketplace's own folder, another repository, or its package. The one
+   * way to them, for its pictures and its package alike, so the app's {@link sameSourceOnly} is asked here.
+   */
   private async entryPlace(name: string, read: CachedRead, entry: CachedEntry): Promise<{ place: Place; packaged?: { bytes: Uint8Array; pkg: CheckedTypePackage } }> {
+    if (isElsewhere(entry.ref) && sameSourceOnly()) throw new OpenArtifactsError('unsupported', entryBlocked(entry)!.reason, { status: 403 });
     const where = entryWhere(entry.ref);
     if (where.kind === 'package') {
       const loaded = await loadPackageEntry(where);
@@ -1532,7 +1610,7 @@ export class Marketplaces {
     const read = o.fresh ? await this.refresh(name) : await this.current(name);
     const entry = read.entries.find((e) => e.slug === slug);
     if (!entry) {
-      throw failure('not_found', `${name} has no entry ${slug}${o.fresh ? '' : ' (as last read)'}.`, `open-artifacts types search ${slug} lists what the marketplaces have; open-artifacts marketplace update ${name} reads it again.`);
+      throw failure('not_found', `${name} has no entry ${slug}${o.fresh ? '' : ' (as last read)'}.`, oursOnly(`open-artifacts types search ${slug} lists what the marketplaces have; open-artifacts marketplace update ${name} reads it again.`));
     }
     const { place, packaged } = await this.entryPlace(name, read, entry);
     let bytes: Uint8Array;
@@ -1614,71 +1692,66 @@ function localizedText(i18n: ManifestI18n | undefined): string {
   return parts.join(' ');
 }
 
-function officialAvailableOf(e: CachedEntry): AvailableEntry {
-  return {
-    entry: entryKey(e.slug, OFFICIAL_MARKETPLACE.name),
-    name: e.name,
-    summary: e.gallery.summary || e.description,
-    base: e.base,
-    marketplace: OFFICIAL_MARKETPLACE.name,
-    official: true,
-  };
-}
+const directKey = (i: DirectEntry): string => entryKey(i.entry.slug, i.marketplace);
 
-/** Matches `typeId` (bare id or `<slug>@open-artifacts`) against the official marketplace's entries. */
-function matchOfficialType(read: CachedRead, typeId: string, explicitSlug: string | null): OfficialTypeLookup {
+const directAvailableOf = (i: DirectEntry): AvailableEntry => ({
+  entry: directKey(i),
+  name: i.entry.name,
+  summary: i.entry.gallery.summary || i.entry.description,
+  base: i.entry.base,
+  marketplace: i.marketplace,
+  official: i.official,
+  direct: true,
+});
+
+/** Matches `typeId` (a bare id, or `explicitSlug` of `<slug>@<marketplace>`) against what an agent may install. */
+function matchDirectType(reads: readonly DirectRead[], typeId: string, explicitSlug: string | null): DirectTypeLookup {
+  const items = reads.flatMap((r) => r.entries.map((entry): DirectEntry => ({ entry, marketplace: r.name, official: r.official })));
+  const exact = (i: DirectEntry): DirectTypeLookup => ({ kind: 'exact', slug: i.entry.slug, marketplace: i.marketplace, uid: i.entry.uid, entry: directAvailableOf(i) });
+  const near = (query: string): AvailableEntry[] => searchDirectEntries(items, query, AVAILABLE_MAX).map(directAvailableOf);
   if (explicitSlug) {
-    const want = explicitSlug.toLowerCase();
-    const hit = read.entries.find((e) => e.slug.toLowerCase() === want);
-    if (hit) return { kind: 'exact', slug: hit.slug, uid: hit.uid, entry: officialAvailableOf(hit) };
-    const candidates = searchOfficialEntries(read.entries, explicitSlug, AVAILABLE_MAX).map(officialAvailableOf);
-    return { kind: 'candidates', entries: candidates };
+    const hit = items.find((i) => i.entry.slug.toLowerCase() === explicitSlug.toLowerCase());
+    return hit ? exact(hit) : { kind: 'candidates', entries: near(explicitSlug) };
   }
-  const listed: Array<QuickstartCandidate & { raw: CachedEntry }> = read.entries.map((e) => ({
-    id: e.slug,
-    entry: entryKey(e.slug, OFFICIAL_MARKETPLACE.name),
-    title: e.gallery.title || e.name,
-    intents: [...e.intents, ...localizedNames(e.i18n)],
-    source: 'installed',
-    raw: e,
-  }));
-  const found = exactMatch(typeId, listed);
-  if (found.pick) return { kind: 'exact', slug: found.pick.raw.slug, uid: found.pick.raw.uid, entry: officialAvailableOf(found.pick.raw) };
-  if (found.best.length > 1) return { kind: 'candidates', entries: found.best.slice(0, AVAILABLE_MAX).map((h) => officialAvailableOf(h.raw)), tied: true };
-  const candidates = searchOfficialEntries(read.entries, typeId, AVAILABLE_MAX).map(officialAvailableOf);
-  return { kind: 'candidates', entries: candidates };
+  // The first marketplace that has an exact match has it: a host lists its own in the order it wants.
+  for (const r of reads) {
+    const listed: Array<QuickstartCandidate & { raw: DirectEntry }> = items
+      .filter((i) => i.marketplace === r.name)
+      .map((raw) => ({ id: raw.entry.slug, entry: directKey(raw), title: raw.entry.gallery.title || raw.entry.name, intents: [...raw.entry.intents, ...localizedNames(raw.entry.i18n)], source: 'installed', raw }));
+    const found = exactMatch(typeId, listed);
+    if (found.pick) return exact(found.pick.raw);
+    if (found.best.length > 1) return { kind: 'candidates', entries: found.best.slice(0, AVAILABLE_MAX).map((h) => directAvailableOf(h.raw)), tied: true };
+  }
+  return { kind: 'candidates', entries: near(typeId) };
 }
 
-/** Keyword search over official marketplace entries for a partial or misspelled type id (e.g. `podcast` -> `podcast-digest`). */
-function searchOfficialEntries(entries: readonly CachedEntry[], query: string, limit: number): CachedEntry[] {
+/** Keyword search over what an agent may install, for a partial or misspelled type id (e.g. `podcast` -> `podcast-digest`). */
+function searchDirectEntries(items: readonly DirectEntry[], query: string, limit: number): DirectEntry[] {
   const clean = normalizeIntent(query);
   if (!clean) return [];
   const terms = clean.split(' ').filter(Boolean);
-  const scored: Array<{ score: number; entry: CachedEntry }> = [];
-  for (const e of entries) {
-    const score = searchScore(e, clean, terms);
-    if (score > 0) scored.push({ score, entry: e });
-  }
-  scored.sort((a, b) => b.score - a.score || a.entry.slug.localeCompare(b.entry.slug));
-  return scored.slice(0, limit).map((s) => s.entry);
+  const scored = items.map((item) => ({ score: searchScore(item.entry, clean, terms), item })).filter((s) => s.score > 0);
+  scored.sort((a, b) => b.score - a.score || a.item.entry.slug.localeCompare(b.item.entry.slug));
+  return scored.slice(0, limit).map((s) => s.item);
 }
 
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 
 /**
  * High-precision matching of an open-ended `intent` (which may include URLs or extra words like
- * `translate https://... Translate into: Simplified Chinese`) against uninstalled official entries.
+ * `translate https://... Translate into: Simplified Chinese`) against what an agent could install.
  * Only matches on an entry's slug, name, title, intents or localized names/titles so ordinary prompts are not spammed.
  */
-function searchOfficialForIntent(entries: readonly CachedEntry[], intent: string, limit: number): CachedEntry[] {
+function searchDirectForIntent(items: readonly DirectEntry[], intent: string, limit: number): DirectEntry[] {
   const stripped = intent.replace(/https?:\/\/\S+/gi, ' ').trim();
   const normalized = normalizeIntent(stripped);
   if (!normalized) return [];
   const tokens = normalized.split(' ').filter(Boolean);
   const first = tokens[0] ?? '';
   const padded = ` ${normalized} `;
-  const scored: Array<{ score: number; entry: CachedEntry }> = [];
-  for (const e of entries) {
+  const scored: Array<{ score: number; item: DirectEntry }> = [];
+  for (const item of items) {
+    const e = item.entry;
     let score = 0;
     const slug = normalizeIntent(e.slug);
     const ids: Array<[string, number]> = [
@@ -1699,18 +1772,18 @@ function searchOfficialForIntent(entries: readonly CachedEntry[], intent: string
         score = Math.max(score, weight);
       }
     }
-    if (score > 0) scored.push({ score, entry: e });
+    if (score > 0) scored.push({ score, item });
   }
-  scored.sort((a, b) => b.score - a.score || a.entry.slug.localeCompare(b.entry.slug));
-  return scored.slice(0, limit).map((s) => s.entry);
+  scored.sort((a, b) => b.score - a.score || a.item.entry.slug.localeCompare(b.item.entry.slug));
+  return scored.slice(0, limit).map((s) => s.item);
 }
 
-/** Compact one-line descriptions of uninstalled official templates, prioritized matches first, capped by width budget. */
-function officialCatalogLines(entries: readonly CachedEntry[], prioritized: readonly string[], budget = OFFICIAL_CATALOG_BUDGET): { lines: string[]; more: number } {
-  const rank = new Map(prioritized.map((slug, i) => [slug, i]));
-  const ordered = [...entries].sort((a, b) => (rank.get(a.slug) ?? rank.size) - (rank.get(b.slug) ?? rank.size) || a.slug.localeCompare(b.slug));
-  const summaryOf = (e: CachedEntry) => ({
-    id: entryKey(e.slug, OFFICIAL_MARKETPLACE.name),
+/** One line for each template that could be installed, prioritized matches first, capped by width budget. */
+function directCatalogLines(items: readonly DirectEntry[], prioritized: readonly string[], budget = DIRECT_CATALOG_BUDGET): { lines: string[]; more: number } {
+  const rank = new Map(prioritized.map((key, i) => [key, i]));
+  const ordered = [...items].sort((a, b) => (rank.get(directKey(a)) ?? rank.size) - (rank.get(directKey(b)) ?? rank.size) || a.entry.slug.localeCompare(b.entry.slug));
+  const summaryOf = ({ entry: e, marketplace }: DirectEntry) => ({
+    id: entryKey(e.slug, marketplace),
     title: e.gallery.title || e.name,
     when: e.when ?? e.gallery.summary ?? null,
     description: e.description,
@@ -1837,7 +1910,7 @@ export async function githubTypePackage(source: GithubTypeSource): Promise<{ byt
       throw new OpenArtifactsError('is_marketplace', `${named} is a marketplace (it has ${MARKETPLACE_FILE}), not one template: add it as a marketplace, then install its templates from it.`, {
         status: 400,
         current: { marketplace: as },
-        fix: `open-artifacts marketplace add ${as}, or Add marketplace in the home page's Templates.`,
+        fix: personStep('marketplaces', `add ${as}`, `open-artifacts marketplace add ${as}, or Add marketplace in the home page's Templates.`),
       });
     }
     throw new OpenArtifactsError('not_found', `${place.where('artifact-type.json')} is not there: ${named} is not a template or a type.`, {

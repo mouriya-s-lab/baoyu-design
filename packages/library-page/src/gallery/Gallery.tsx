@@ -226,11 +226,12 @@ function MarketRow({ market, state, title, t, lang, onRefresh, onRemove }: {
   onRemove: (() => void) | null;
 }) {
   const view = state?.view ?? market;
-  const source = view.sourceText || market.sourceText;
+  // One that comes with the app has no address of the person's to show (a folder in the app).
+  const source = market.fixed ? '' : view.sourceText || market.sourceText;
   const failed = state?.status === 'error' ? state.error || view.error : state ? null : view.error;
   let line: string;
-  if (state?.status === 'loading') line = `${source} · ${t('gallery.marketReading')}`;
-  else if (failed) line = `${source} · ${t('gallery.marketFailed', { error: failed })}`;
+  if (state?.status === 'loading') line = [source, t('gallery.marketReading')].filter(Boolean).join(' · ');
+  else if (failed) line = [source, t('gallery.marketFailed', { error: failed })].filter(Boolean).join(' · ');
   else {
     const count = state?.status === 'ready' ? state.entries.length : view.entries;
     line = [source, count === null ? '' : templatesText(t, count), view.readAt ? t('gallery.marketRead', { when: whenText(view.readAt, lang, t) }) : t('gallery.marketNotRead')]
@@ -246,7 +247,7 @@ function MarketRow({ market, state, title, t, lang, onRefresh, onRemove }: {
           </span>
           {market.official ? (
             <OfficialMark t={t} />
-          ) : (
+          ) : market.fixed ? null : (
             <span className="oa-gthird" data-testid="market-row-third-party">
               {t('gallery.thirdParty')}
             </span>
@@ -382,10 +383,12 @@ export function GalleryView({ canCreate }: { canCreate: boolean }) {
           {reading ? <span className="oa-spinner" aria-hidden="true" /> : <Icon d={ICON.refresh} size={14} />}
           <span className="oa-gallery-refresh-label">{t('gallery.refresh')}</span>
         </button>
-        <button type="button" className="oa-gallery-add" data-testid="market-add-open" onClick={() => setAdding(true)}>
-          <Icon d={ICON.plus} size={14} />
-          {t('gallery.addMarket')}
-        </button>
+        {data.mayAdd && (
+          <button type="button" className="oa-gallery-add" data-testid="market-add-open" onClick={() => setAdding(true)}>
+            <Icon d={ICON.plus} size={14} />
+            {t('gallery.addMarket')}
+          </button>
+        )}
       </div>
       {data.listError && (
         <div className="oa-gsource-problem">
@@ -404,9 +407,9 @@ export function GalleryView({ canCreate }: { canCreate: boolean }) {
           title={marketTitle(market.name) ?? market.name}
           line={
             <>
-              {market.official ? <OfficialMark t={t} /> : <span className="oa-gthird">{t('gallery.thirdParty')}</span>}
+              {market.official ? <OfficialMark t={t} /> : market.fixed ? null : <span className="oa-gthird">{t('gallery.thirdParty')}</span>}
               <span className="oa-gsource-from">
-                {marketState.view.at ? t('gallery.marketSource', { source: marketState.view.sourceText, at: marketState.view.at }) : t('gallery.marketNeverRead', { source: marketState.view.sourceText })}
+                {market.fixed ? null : marketState.view.at ? t('gallery.marketSource', { source: marketState.view.sourceText, at: marketState.view.at }) : t('gallery.marketNeverRead', { source: marketState.view.sourceText })}
               </span>
               {marketState.view.readAt && <span className="oa-gsource-from"> · {whenText(marketState.view.readAt, lang, t)}</span>}
             </>
@@ -485,7 +488,7 @@ export function GalleryView({ canCreate }: { canCreate: boolean }) {
               />
             );
           })}
-          {own && (
+          {own && data.mayMake && (
             <li className="oa-gmake">
               <strong>{t('gallery.makeOwn')}</strong>
               <p>{t('gallery.makeOwnAbout')}</p>
@@ -500,9 +503,11 @@ export function GalleryView({ canCreate }: { canCreate: boolean }) {
         <div className="oa-gallery-foot-head">
           <h2 id="oa-gallery-markets">{t('gallery.markets')}</h2>
           <span className="oa-gallery-foot-links">
-            <button type="button" className="oa-glink" data-testid="gallery-install-file" onClick={() => setInstalling(true)}>
-              {t('gallery.installFile')}
-            </button>
+            {data.mayAdd && (
+              <button type="button" className="oa-glink" data-testid="gallery-install-file" onClick={() => setInstalling(true)}>
+                {t('gallery.installFile')}
+              </button>
+            )}
           </span>
         </div>
         {data.markets !== null && !markets.length && <p className="oa-set-hint">{t('gallery.noMarkets')}</p>}
@@ -517,19 +522,22 @@ export function GalleryView({ canCreate }: { canCreate: boolean }) {
                 t={t}
                 lang={lang}
                 onRefresh={() => data.loadMarket(m, true)}
-                // The official marketplace stays: no Remove here (`open-artifacts marketplace remove` still can).
-                onRemove={m.official ? null : () => setRemoving(m)}
+                // The official marketplace stays: no Remove here (`open-artifacts marketplace remove` still can). So does one
+                // that comes with the app that carries Open Artifacts.
+                onRemove={m.official || m.fixed ? null : () => setRemoving(m)}
               />
             ))}
           </ul>
         )}
-        <div className="oa-gallery-foot-add">
-          <button type="button" className="oa-glink" data-testid="gallery-add-market" onClick={() => setAdding(true)}>
-            <Icon d={ICON.plus} size={14} />
-            {t('gallery.addByAddress')}
-          </button>
-        </div>
-        {data.sites.sites && !sites.length && (
+        {data.mayAdd && (
+          <div className="oa-gallery-foot-add">
+            <button type="button" className="oa-glink" data-testid="gallery-add-market" onClick={() => setAdding(true)}>
+              <Icon d={ICON.plus} size={14} />
+              {t('gallery.addByAddress')}
+            </button>
+          </div>
+        )}
+        {data.sites.sites && !sites.length && !markets.some((m) => m.fixed) && (
           <p data-connected-sites="none" className="oa-set-hint">
             {t('connectedSitesNone')}
           </p>

@@ -62,9 +62,10 @@ export interface ArtifactRecord {
    */
   template?: ArtifactTemplateRef | null;
   /**
-   * A `page` artifact whose first files came from a template the person did not write (an installed one, or one of a
-   * project not trusted yet): its page runs as that template's would, in the restricted frame (`installedTypeCsp`),
-   * reaching only `network` (the template's `openArtifacts.network`), with no capability beyond `capabilities` (the
+   * A `page`, `design` or `design-system` artifact whose first files came from a template the person did not write (an
+   * installed one, or one of a project not trusted yet): a page runs as that template's would, in the restricted frame
+   * (`installedTypeCsp`), and the editor of the other two adds the same limits (`restrictedEditorCsp`), reaching only
+   * `network` (the template's `openArtifacts.network`), with no capability beyond `capabilities` (the
    * template's `openArtifacts.capabilities`). Lifting it (`artifacts.unrestrict`) in an agent session requires full access.
    * Absent: not restricted.
    */
@@ -440,6 +441,8 @@ export interface TypeView {
   server: TypeServerStatus | null;
   runnable: boolean;
   enabled: boolean;
+  /** Why the app that carries Open Artifacts here does not offer it (`embedding-host.ts`); absent when it does. */
+  blocked?: string;
   /** Id of the root whose type of the same id wins over this one. */
   shadowedBy: string | null;
   version: string | null;
@@ -1509,6 +1512,11 @@ export interface DaemonState {
   token: string;
   version: string;
   startedAt: string;
+  /**
+   * sha256 (hex) of the `host.json` this daemon goes by (`embedding-host.ts`); absent without one. A daemon that leaves
+   * it out where the file is there is older than the file and applies none of its limits: the kit does not use it.
+   */
+  host?: string;
 }
 
 /** `GET /__open-artifacts/health` on the daemon. */

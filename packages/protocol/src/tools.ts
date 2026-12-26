@@ -390,14 +390,17 @@ export interface QuickstartArtifact {
   default?: DesignSystemDefault;
 }
 
-/** An official marketplace template installed automatically during `quickstart` or `publish`. */
-export interface InstalledOfficialTemplate {
+/**
+ * A marketplace template installed automatically during `quickstart` or `publish`: one of the official marketplace, or of
+ * a marketplace the app that carries Open Artifacts lets agents install from (`embedding-host.ts`).
+ */
+export interface InstalledDirectTemplate {
   entry: string;
   id: string;
   name: string;
   version: string;
   marketplace: string;
-  official: true;
+  official: boolean;
 }
 
 /**
@@ -425,15 +428,22 @@ export interface QuickstartResult {
   catalog?: QuickstartCatalog;
   /** With {@link catalog} for choosing: how many types there are in all (the catalog counts the ones past its budget). */
   types_total?: number;
-  /** Present when an uninstalled official marketplace template was installed automatically for this call. */
-  installed_template?: InstalledOfficialTemplate;
+  /** Present when an uninstalled marketplace template was installed automatically for this call. */
+  installed_template?: InstalledDirectTemplate;
   /** Uninstalled templates from the official marketplace, one line each (`<slug>@open-artifacts: …`), when no installed type matched. */
   official_templates?: string[];
   /** Guidance on using `official_templates`. */
   official_templates_note?: string;
+  /**
+   * In an app that carries Open Artifacts and lets agents install from marketplaces of its own: what
+   * {@link official_templates} is elsewhere, one line each (`<slug>@<marketplace>: …`).
+   */
+  installable_templates?: string[];
+  /** Guidance on using `installable_templates`. */
+  installable_templates_note?: string;
   next: string;
   note: string;
-  /** Remarks about this call (for example, that an official template was installed automatically). */
+  /** Remarks about this call (for example, that a template was installed automatically). */
   notes?: string[];
   /** What to do from creating to handing over, written for the calling harness: who opens the page, how comments come back. */
   steps?: string;

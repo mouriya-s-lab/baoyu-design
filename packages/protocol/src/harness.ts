@@ -88,6 +88,9 @@ export const PROTOCOL_MAX = 1;
  * - `media.create`: the daemon calls `media.create` on an adapter whose caps declare `media` (speech, a transcript or
  *   pictures made with the app's own models, for an artifact), takes `media.progress` and sends `media.cancel`; the
  *   files go by path, or by one-time addresses of the daemon (`/__media/<token>/<name>`).
+ * - `install.request`: in a home of an app that carries Open Artifacts (`host.json`), the daemon calls
+ *   `install.request` on the app's adapter when an agent needs a template that is not installed and that it may not
+ *   install by itself, and takes `install.requests` and `install.answer`.
  */
 export type HarnessFeature =
   | 'hello.profile'
@@ -117,14 +120,15 @@ export type HarnessFeature =
   | 'session.models'
   | 'wake.comment.marks'
   | 'wake.request.attachments'
-  | 'media.create';
+  | 'media.create'
+  | 'install.request';
 
 /**
  * The features this release's daemon implements, the `features` its `hello` answers. Kept here, not in the daemon, so
  * the kit's fake daemon (`@openartifactsai/harness-kit/testing`) answers the same list. A name goes in when the code
  * that answers it lands, never before, so an adapter can trust every name it reads.
  */
-export const HARNESS_FEATURES: readonly HarnessFeature[] = Object.freeze(['hello.profile', 'embed.origins', 'shell.command', 'shell.event', 'view.context', 'wake.from', 'wake.drafted', 'wake.session', 'skill.get', 'commands.list', 'session.may', 'tools.actions', 'quickstart.steps', 'types.remote', 'hello.runtime', 'runtime.update', 'types.source', 'view.open', 'inbox.return', 'wake.request.parts', 'sample.create', 'mcp.proxy', 'wake.held', 'session.start', 'session.models', 'wake.comment.marks', 'wake.request.attachments', 'media.create'] as const);
+export const HARNESS_FEATURES: readonly HarnessFeature[] = Object.freeze(['hello.profile', 'embed.origins', 'shell.command', 'shell.event', 'view.context', 'wake.from', 'wake.drafted', 'wake.session', 'skill.get', 'commands.list', 'session.may', 'tools.actions', 'quickstart.steps', 'types.remote', 'hello.runtime', 'runtime.update', 'types.source', 'view.open', 'inbox.return', 'wake.request.parts', 'sample.create', 'mcp.proxy', 'wake.held', 'session.start', 'session.models', 'wake.comment.marks', 'wake.request.attachments', 'media.create', 'install.request'] as const);
 
 /** How a harness shows pages in its own UI: in a frame of its page, or in a top-level view (a webview). */
 export interface AdapterOpenCaps {
@@ -191,6 +195,11 @@ export interface AdapterCaps {
    * session can run on and the reasoning efforts each offers, for the person to pick before the session starts.
    */
   sessions?: { start?: boolean; models?: boolean };
+  /**
+   * The adapter takes `install.request` (feature `install.request`): its app asks the person whether to install a
+   * template an agent needs, and says what they answered with `install.answer`. Only for the app whose home it is.
+   */
+  installs?: boolean;
 }
 
 /** The Harness API versions an adapter speaks, said in `hello`. */
@@ -743,6 +752,13 @@ export interface AdapterToDaemon {
    * refused. The result is what `host.open` carries, with `session: null`.
    */
   'view.open': { params: { url: string }; result: ViewOpenResult };
+  /** The templates agents wait for that the person has not answered yet (feature `install.request`). */
+  'install.requests': { params: Record<string, never>; result: { requests: InstallRequest[] } };
+  /**
+   * What the person answered to an {@link InstallRequest} (feature `install.request`): `install` installs it before the
+   * call is answered. Either way the sessions that wait for it are told.
+   */
+  'install.answer': { params: { id: string; answer: InstallAnswer }; result: InstallAnswered };
 }
 
 /**
@@ -985,7 +1001,36 @@ export interface DaemonToAdapter {
    * `data.code` is one of `MEDIA_REFUSAL_CODES`; any other is a failed call.
    */
   'media.create': { params: HarnessMediaCreateParams; result: HarnessMediaCreateResult };
+  /**
+   * An agent needs a template the person decides about, for an adapter whose caps declare `installs` (feature
+   * `install.request`). Answered at once; what the person says comes with `install.answer`. One still waiting is sent
+   * again when the adapter connects.
+   */
+  'install.request': { params: InstallRequest; result: { ok: true } };
 }
+
+/** A template agents need and the person decides about (`install.request`). Its name and summary are its publisher's words. */
+export interface InstallRequest {
+  id: string;
+  /** `<slug>@<marketplace>`: what `types.preview { entry }` takes, to show what it holds. */
+  entry: string;
+  name: string;
+  summary: string;
+  /** The types it makes artifacts of; null for a type with a page of its own. */
+  base: string[] | null;
+  marketplace: string;
+  official: boolean;
+  /** When it was first asked for (ISO). */
+  at: string;
+  /** The sessions that wait for it. */
+  sessions: Array<{ session: string | null; workspace: string | null }>;
+}
+
+/** What the person says to an {@link InstallRequest}. */
+export type InstallAnswer = 'install' | 'decline';
+
+/** `install.answer` result: `installed` with the type's id here, `declined`, or `failed` (it waits on; the person may try again). */
+export type InstallAnswered = { state: 'installed'; type: string } | { state: 'declined' } | { state: 'failed'; code: string; message: string };
 
 /** Notifications the daemon sends an adapter (JSON-RPC requests without `id`): name → params. */
 export interface DaemonToAdapterNotifications {

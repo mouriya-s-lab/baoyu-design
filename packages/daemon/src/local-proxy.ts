@@ -92,7 +92,8 @@ function refuse(res: ServerResponse, status: number, text: string): void {
     res.destroy();
     return;
   }
-  res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }).end(text);
+  // On an artifact's own name: no page of it may frame this and use its window (the type server's `NO_PAGE_CSP`).
+  res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox" }).end(text);
 }
 
 /** Passes one HTTP request to the server at `target` and its answer back, both streamed. */

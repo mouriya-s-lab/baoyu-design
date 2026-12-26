@@ -46,6 +46,7 @@ import {
   type TypeApiTask,
 } from '@openartifactsai/protocol';
 import { applySendSet, readSend, sendBindingOf, sendPlaceOf, sendSecretsOf, sendSettingsOf, sendTargetFrom, sendTargetName, sendTargetOf, sendTargetView, withKeptSecrets, writeSendTarget } from './config.ts';
+import { oursOnly, placeName } from '../person-step.ts';
 import { describeSendProgram, programInfo, SEND_LIMIT_MS, sendProgram, webAddress, type ProgramSendContext } from './command.ts';
 import { exportedArticle, exportedFile, fieldPicture, FORMAT_FILES, pictureTypeOf, sendNotesOf, sendNoteText, SendUploads } from './files.ts';
 import { SendFailure, type SendJob, type SendProvider } from './provider.ts';
@@ -162,7 +163,7 @@ interface Looked {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const invalid = (message: string, field?: string): SendFailure => new SendFailure('invalid_request', message, field ? { data: { field } } : {});
-const SETTINGS = 'Settings → Send targets on the home page';
+const sendSettings = (): string => placeName('settings', 'Settings → Send targets on the home page');
 
 export class SendService {
   readonly #o: SendServiceOptions;
@@ -274,7 +275,7 @@ export class SendService {
     const provider = this.#provider(name, target, null);
     if (!provider?.signIn) throw new SendFailure('unsupported', `${name} has no sign-in.`);
     const { missing } = this.#secretsOf(target);
-    if (missing) throw new SendFailure('bad_credentials', missing, { fix: `Fill it in first: ${SETTINGS}.` });
+    if (missing) throw new SendFailure('bad_credentials', missing, { fix: `Fill it in first: ${sendSettings()}.` });
     const settings = sendSettingsOf(target);
     provider.checkSettings?.(settings);
     const redirectUri = this.#callback(provider);
@@ -676,7 +677,7 @@ export class SendService {
     const target = sendTargetOf(targets, name);
     if (target) return { name, target };
     const names = Object.keys(targets.targets);
-    throw new SendFailure('not_found', `There is no send target ${name}.`, { fix: names.length ? `The targets here: ${names.slice(0, 30).join(', ')}.` : `The person adds one in ${SETTINGS}, or with open-artifacts send targets add.` });
+    throw new SendFailure('not_found', `There is no send target ${name}.`, { fix: names.length ? `The targets here: ${names.slice(0, 30).join(', ')}.` : `The person adds one in ${sendSettings()}${oursOnly(', or with open-artifacts send targets add') ?? ''}.` });
   }
 
   #provider(name: string, target: SendTargetConfig, description: SendCommandDescription | null): SendProvider | null {
@@ -981,7 +982,7 @@ function filled(view: SendTargetView, facts: SendDocFacts, asked: string | undef
 /** Why a target cannot be sent to now. */
 function notReady(name: string, view: SendTargetView): SendFailure {
   if (view.signIn && view.signIn.state !== 'in') return signInNeeded(view.label, view.signIn.state === 'expired');
-  return new SendFailure('bad_credentials', `${view.label} is not set up: ${view.problem ?? 'something is missing.'}`, { fix: `The person completes it in ${SETTINGS} (${name}).` });
+  return new SendFailure('bad_credentials', `${view.label} is not set up: ${view.problem ?? 'something is missing.'}`, { fix: `The person completes it in ${sendSettings()} (${name}).` });
 }
 
 /** `work`, or the signal's reason as soon as it is aborted: what `work` does after that is nobody's concern. */

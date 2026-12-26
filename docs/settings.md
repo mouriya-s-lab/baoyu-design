@@ -117,7 +117,9 @@ files.
 ### Your file
 
 `~/.agents/open-artifacts/settings.json` (`$OPEN_ARTIFACTS_HOME/settings.json` when that is set) holds your settings for
-every app and project on this computer. Only what you changed is in it. The keys about where artifacts go:
+every app and project on this computer. Only what you changed is in it. An app that offers Open Artifacts as a part of its own product has a home of its own, with
+its own `settings.json`; what that app decides (its types, its marketplaces, its folders) stands above that file
+([host apps](integrating/host-app.md)). The keys about where artifacts go:
 
 | Key | Default | Means |
 | --- | --- | --- |

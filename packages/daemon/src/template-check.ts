@@ -50,7 +50,7 @@ export function templateCheckProblems(
     out.push({ level: 'warning', code: 'template_index', file: 'index.html', message: `A template has no page of its own: index.html is not read (its artifacts open in the ${bases[0] ?? 'base'} editor). Leave it out, or put a page's starter in ${starterFolderOf(manifest, 'page')}/.` });
   }
   for (const base of bases) {
-    const { files } = starterFiles(known, base);
+    const { files } = starterFiles({ ...known, declaredBase: known.base }, base);
     const folder = starterFolderOf(manifest, base);
     if (!files.length) continue;
     if (!STARTER_BASES.includes(base)) {

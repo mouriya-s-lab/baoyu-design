@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -17,6 +17,7 @@ import {
   type WakeSource,
 } from '@openartifactsai/protocol';
 import { HarnessClient, createHarness, readDaemon, type ArtifactReport, type Harness, type HarnessOptions } from '../src/index.ts';
+import { hostDigest, hostProblem, servesHost } from '../src/host.ts';
 import { startFakeDaemon, type FakeDaemon } from '../src/testing.ts';
 
 const open: Array<{ close(): unknown }> = [];
@@ -334,6 +335,78 @@ test('startSession: hello declares caps.sessions.start, and session.start goes t
   answer = false;
   assert.deepEqual(await daemon.startSession(), { started: false });
   assert.deepEqual(await daemon.startSession({ text: 'throw' }), { started: false });
+});
+
+test('host: install.request goes to onInstallRequest, whose answer goes back; without the callback nothing is asked', async () => {
+  const declared = { title: 'My App', types: { builtins: ['docs'] }, marketplaces: { default: [{ name: 'my-app', source: '/templates' }] } };
+  const daemon = await fake({ host: { harness: 'test-app', ...declared }, onInstallAnswer: (request, answer) => (request.name === 'Broken' && answer === 'install' ? { state: 'failed', code: 'unavailable', message: 'no network' } : answer === 'install' ? { state: 'installed', type: 'report' } : { state: 'declined' }) });
+  const asked: string[] = [];
+  const h = await harness(daemon, {
+    host: {
+      ...declared,
+      onInstallRequest: ({ name }) => {
+        asked.push(name);
+        if (name === 'Throws') throw new Error('the window is closed');
+        return name === 'Yes' || name === 'Broken' ? 'install' : name === 'No' ? 'decline' : undefined;
+      },
+    },
+  });
+  assert.equal(daemon.hellos[0]!.caps?.installs, true);
+  // Answered at once by the app's own rule.
+  assert.equal(await (await daemon.installRequest({ name: 'Yes' })).answer, 'install');
+  assert.equal(await (await daemon.installRequest({ name: 'No' })).answer, 'decline');
+  assert.deepEqual(await h.templates.requests(), []);
+  // Nothing given back: it waits until the app says so, and the outcome is the app's to show.
+  const later = await daemon.installRequest({ name: 'Later' });
+  await daemon.installRequest({ name: 'Throws', id: 'ins_throws' });
+  assert.deepEqual((await h.templates.requests()).map((r) => r.name), ['Later', 'Throws']);
+  // Sent again on this connection (another session needs it too): the app shows it already.
+  await daemon.installRequest({ name: 'Later', id: later.request.id });
+  assert.deepEqual(await h.templates.answer(later.request.id, 'install'), { state: 'installed', type: 'report' });
+  assert.deepEqual(await h.templates.answer('ins_throws', 'decline'), { state: 'declined' });
+  // A failed install leaves the request waiting.
+  await (await daemon.installRequest({ name: 'Broken' })).answer;
+  assert.deepEqual((await h.templates.requests()).map((r) => r.name), ['Broken']);
+  assert.deepEqual(asked, ['Yes', 'No', 'Later', 'Throws', 'Broken']);
+
+  const quiet = await fake({ host: { harness: 'test-app', ...declared } });
+  const none = await harness(quiet, { host: declared });
+  assert.equal(quiet.hellos[0]!.caps?.installs, undefined);
+  await assert.rejects(quiet.installRequest(), (error: Error & { rpcCode?: number }) => error.rpcCode === RPC_ERRORS.methodNotFound);
+  assert.deepEqual(await none.templates.requests(), [], 'no agent waits for an app that asks nobody');
+  assert.equal(quiet.calls.filter((c) => c.method === 'install.requests').length, 0);
+});
+
+test('host: a daemon in this process that goes by other limits is refused, not used without them', async () => {
+  const daemon = await fake({ host: { harness: 'test-app', title: 'My App' } });
+  const h = await createHarness({ harness: 'test-app', home: daemon.home, host: { title: 'My App', types: { builtins: ['docs'] } }, log: () => undefined });
+  try {
+    await assert.rejects(h.ready(), (error: Error & { code?: string }) => error.code === 'unsupported' && /in this process/.test(error.message));
+  } finally {
+    h.close();
+  }
+  assert.equal(daemon.hellos.length, 0);
+});
+
+test('host: a host.json left in the shared home counts for nothing: the daemon there does not read one', () => {
+  const home = mkdtempSync(join(tmpdir(), 'open-artifacts-shared-'));
+  const at = join(home, '.agents', 'open-artifacts');
+  mkdirSync(at, { recursive: true });
+  writeFileSync(join(at, 'host.json'), '{ not json');
+  const before = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  try {
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    assert.equal(hostDigest(at), null);
+    assert.equal(servesHost({}, at), true);
+    assert.equal(hostProblem(at), null);
+  } finally {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+  assert.ok(hostDigest(at), 'any other home');
 });
 
 test('startSession: without the callback the cap is not claimed and session.start is an unknown method', async () => {

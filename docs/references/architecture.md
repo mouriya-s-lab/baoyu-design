@@ -78,7 +78,7 @@ across modules must be accessible to the declaration emitter, even inside a libr
 | `packages/host-cloudflare` | Cloudflare Workers + D1 + Durable Objects site (`deploy/cloudflare/README.md`). The site Worker is bundled from `src/worker.ts`, or from the file `OA_WORKER_ENTRY` names at build time ([What the build does](../../deploy/cloudflare/README.md#what-the-build-does)). |
 | `packages/host-plugin` | Plugin contract for custom auth, permissions, policy rules, webhooks, and invite emails (`packages/host-plugin/README.md`). |
 | `plugins/` | `scripts/package-plugins.sh` packages each prebuilt folder with its matching marketplace catalog in a separate release ZIP. Per-agent-app bundles (MCP stdio bridge, hooks, monitors/extensions, skill), the full adapters on `harness-kit` published to npm (`dsh/`, `pi/`, `omp/`, `opencode/`: `*-open-artifacts`), `doubao/`, a light-skill plugin for Doubao Work (a SKILL.md and a launcher, `src/launch.ts`, that runs the runtime of the computer and downloads the plugin's version the first time; no hooks, MCP or runtime; built as `open-artifacts-doubao.zip`), `grok-bot/`, a skill for Grok Bot whose Bots run `@openartifactsai/cli` with npx on the person's computer (no launcher; the command line is the profile's `cli`; built as `open-artifacts-grok-bot.zip`), `minimax/`, a light plugin for MiniMax Code (MiniMax's own manifest, `.minimax-plugin/plugin.json`, an MCP server and three hooks that all run the same kind of launcher, `src/launch.ts` on the shared `packages/daemon/src/light-launcher.ts`, and the skill as it is; no runtime), and `orca/`, an Orca app plugin (a trusted worker on `harness-kit` that attaches the agents in Orca's terminals, opens pages in Orca's browser and starts an idle agent's turn by typing one fixed line; a components panel). See `plugins/README.md`. |
-| `examples/` | Runnable agent-app integrations (`harness-node`, `harness-electron`, `harness-stdio`) and host plugins. See `examples/README.md`. |
+| `examples/` | Runnable agent-app integrations (`harness-node`, `harness-electron`, `harness-stdio`, `host-app`) and host plugins. See `examples/README.md`. |
 
 #### OpenCode Desktop
 
@@ -1759,6 +1759,9 @@ when its controller is released, another replaces it or the page reloads.
   `open-artifacts unrestrict <id>` (`artifacts.unrestrict`, restricted to the owner
   or full access in an agent session, `personOnly` `artifact-unrestrict`) clears `ArtifactRecord.restricted`, logs an `audit:` line, reopens the page and broadcasts
   `artifacts/changed`; frame-host reads the restriction from the Type API (`TypeApiArtifact.restricted`) at each mount.
+  A `design` or `design-system` (`SCRIPTED_BASES`) runs its artboards' and previews' scripts in frames of the editor's
+  origin, which take the editor's policy, so `type-server` serves every file of such an artifact with
+  `restrictedEditorCsp(network)`, read from the same Type API at each mount.
   The Shell says so above the page (`RestrictedNotice.tsx`, with **Lift restriction…** behind a `ConfirmDialog` for the
   local owner role) and so does the library card's More actions menu (`ArtifactTemplate.tsx` in library-page, which
   also names the template and offers **Save as template…**: `types.from` with `asTemplate`, only for an artifact of a
@@ -1885,6 +1888,28 @@ when its controller is released, another replaces it or the page reloads.
   harness profile: `packages/protocol/test/statistics.test.ts` compares them) is `other` at the service until it knows it
   too. Tests turn them off with `OPEN_ARTIFACTS_STATISTICS=off` in every shared environment; `OPEN_ARTIFACTS_STATISTICS_DELAY_MS`
   shortens the waiting only beside `OPEN_ARTIFACTS_STATISTICS_ENDPOINT`. Sites (`packages/host`, Cloudflare) have none of it.
+- **An app that carries Open Artifacts** (`packages/protocol/src/embedding-host.ts` for the shape and the one question
+  `hostRefusal`; `embedding-host.ts`, `install-requests.ts` and `person-step.ts` in the daemon; `host.ts` and
+  `templates.ts` in the kit; guide: `docs/integrating/host-app.md`). `<home>/host.json` says what the app's product
+  offers. `embeddingHost()` reads it once per process (the daemon again at its start) and throws `invalid_host` for one
+  that does not read; the shared home never has one. `loadSettings` applies it last (`withHost`): the two folders, the
+  app's marketplaces (`hostMarketplaces`), `allowedMarketplaces` when `userAdded` is false. The type registry marks what
+  the app does not offer (`TypeInfo.blocked`), and `packageRefusal` in `type-packages.ts` asks the same of every
+  package, so no file, address or marketplace passes by. `hostTemplate` is the other half: every list, preview and
+  update shows a template with the bases the app offers and without the start prompts of the others (`TypeRegistry.list`,
+  `asOffered` in `marketplaces.ts`, `offeredManifest` in `type-packages.ts`), while `declaredBase` keeps what the
+  manifest names, for its starter folders.
+  `sameSourceOnly` is asked where something would be fetched: `entriesOf` (reading a list), `entryPlace` (pictures and
+  packages), `fetchLimited` (redirects), `Statistics.installs`. `DaemonState.host` is the file's sha256: `servesHost` in the
+  kit replaces a daemon of another file and does not use one that leaves it out.
+  Preinstall: `Daemon.preinstall` installs each entry once (`<home>/preinstalled.json`), follows a folder
+  marketplace's newer files, and tries again every five minutes what could not be read.
+  An agent that needs a template: a marketplace with `agentInstall` installs it (`installDirect`, as for the official
+  one elsewhere); else (`requestInstall`)
+  `InstallRequests` keeps one request per entry in `<home>/install-requests.json`, hands it to the app's adapter
+  (`install.request`, `caps.installs`, only the harness `host.json` names), takes `install.answer`, and tells the
+  sessions with `WakeRouter.send` (reason `task`). Every sentence that would name our home page or a terminal goes
+  through `personStep`, `personDecides`, `placeName` or `oursOnly` in `person-step.ts`: a new one must too.
 - **Marketplaces** (`packages/protocol/src/marketplace.ts` for the shapes, `packages/daemon/src/marketplaces.ts`,
   `marketplace-build.ts`, `cli-marketplace.ts`): `settings.marketplaces` (the official `open-artifacts` by default: `OFFICIAL_MARKETPLACE`, the repository
   openartifactsai/open-artifacts-templates)
@@ -2594,7 +2619,7 @@ The kit (`packages/harness-kit/src/`) mirrors this from the app side: `harness.t
 (the JSON-RPC client), `runtimes.ts` (which runtime to start), `runtime-copy.ts` (copies in `<home>/runtime/<version>/`:
 the daemon's of the newest runtime a host registered, and `ensureDaemon`'s of an own runtime marked `copy`, one a
 package manager replaces in place, which then starts from its copy), `daemon.ts` (`ensureDaemon`; a host's `daemon.spawn` starts
-the process itself, as an Electron app does with `utilityProcess.fork`), `skill.ts`, `context.ts`, `legacy.ts` (the names before 0.23), `embed/` and `testing.ts`.
+the process itself, as an Electron app does with `utilityProcess.fork`), `host.ts` (`host.json`: `declareHost`, `servesHost`), `templates.ts` (`Harness.templates`, over the Library API), `skill.ts`, `context.ts`, `legacy.ts` (the names before 0.23), `embed/` and `testing.ts`.
 A runtime folder built here also answers to its names before the rename (`LEGACY_RUNTIME` in `runtimes.ts`; the folder's
 `scripts/open-artifact.mjs`, `vendor/open-artifact.mjs` and `openArtifact.protocols`, see
 `docs/references/build-test-release.md`), so the kit and daemon of 0.22 inside plugins installed then find, copy and

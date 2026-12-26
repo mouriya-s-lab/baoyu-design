@@ -563,7 +563,8 @@ describe("an artifact's template on its card", () => {
     );
     assert.deepEqual(view.template, { slug: 'page-kit', uid: 'u', name: 'Page kit', installed: false });
     assert.deepEqual(view.restricted, { network: ['https://api.example.com', 'not a url'], capabilities: ['db'] });
-    assert.deepEqual(restrictionSites(view.restricted!), ['api.example.com', 'not a url']);
+    assert.deepEqual(restrictionSites(view.restricted!, 'page'), ['api.example.com', 'not a url']);
+    assert.deepEqual(restrictionSites(view.restricted!, 'design'), ['Google Fonts', 'api.example.com', 'not a url'], 'its editor reads fonts from there');
     const plain = pageView({ id: 'art_2', type: 'page', template: null, restricted: null }, '');
     assert.equal('template' in plain, false);
     assert.equal('restricted' in plain, false);

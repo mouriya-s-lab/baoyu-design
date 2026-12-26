@@ -305,6 +305,11 @@ template's `openArtifacts.network`, and no capability beyond the template's. Onc
 open-artifacts unrestrict art_…
 ```
 
+The same holds for a **design** and a **design system** made with a template you did not write: the scripts in their
+artboards and component previews reach only the artifact's own files, the template's `openArtifacts.network` and Google
+Fonts, and cannot move the page elsewhere. You edit and export them as usual. Artifacts of these two types made
+before Open Artifacts had this rule are not restricted. Slides, docs, sheets and the other types run no code of a template.
+
 You can also ask an agent with [full access](settings.md#agent-permissions) to run this command after you review the page.
 Requests from other web pages are refused. A bar above the page lists the sites it may reach. **Lift restriction…** there (or in its card's
 More actions menu on the home page) asks you first. After you confirm, every local tab showing that page reloads

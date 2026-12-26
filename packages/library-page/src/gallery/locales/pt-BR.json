@@ -106,6 +106,7 @@
   "gallery.installs": "{count} instalações",
   "gallery.templatesMany": "{count} modelos",
   "gallery.thirdParty": "De terceiros",
+  "gallery.blocked": "Indisponível",
   "gallery.marketRead": "lido {when}",
   "gallery.marketNotRead": "ainda não lido",
   "gallery.marketReading": "lendo…",

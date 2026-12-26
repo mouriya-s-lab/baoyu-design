@@ -184,7 +184,7 @@ test('setting targets up is refused to an agent at every access level, and nothi
     ] as const) {
       const answer = await call(route, body, 'agent');
       assert.deepEqual([answer.status, answer.body.code], [403, 'not_granted'], `${route} at ${agentAccess}`);
-      assert.match(answer.body.message, /for the person to do/);
+      assert.match(answer.body.message, /for the person to decide/);
     }
   }
   assert.equal(readFileSync(files.send(), 'utf8'), before);

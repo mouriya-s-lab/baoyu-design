@@ -33,7 +33,7 @@ import {
   type WebShareOrigin,
 } from '@openartifactsai/protocol';
 import { markerSourceOf, typeMismatch } from './type-packages.ts';
-import { isSiteKindType, type TypeInfo, type TypeRegistry } from './types.ts';
+import { hereFirst, isSiteKindType, type TypeInfo, type TypeRegistry } from './types.ts';
 import { isSharedPicture, listSharedFiles, type HashCache, type SharedFile, type SharedListing } from './web-share-files.ts';
 
 /** The type a flattened share's page is made from. */
@@ -262,7 +262,7 @@ export type CopyTypeFinder = (from: ArtifactFlattenedFrom) => { id: string; off?
  */
 export function copyTypeFinder(registry: Pick<TypeRegistry, 'list'>, workspace: string | null): CopyTypeFinder {
   return (from) => {
-    const visible = registry.list(workspace);
+    const visible = hereFirst(registry.list(workspace));
     const type = from.uid ? (visible.find((t) => t.id === from.type && t.uid === from.uid) ?? visible.find((t) => t.uid === from.uid)) : visible.find((t) => t.id === from.type);
     if (!type || !isSiteKindType(type)) return null;
     return type.enabled === false ? { id: type.id, off: true } : { id: type.id };

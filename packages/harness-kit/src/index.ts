@@ -61,6 +61,11 @@ export {
   type HomeResolution,
   type ResolveHomeOptions,
 } from './legacy.ts';
+export { declareHost, hostDigest, type HostDeclaration } from './host.ts';
+export type { HarnessTemplates, TemplateCreate, TemplateCreated, TemplateFile, TemplateForm, TemplateInstalled } from './templates.ts';
+/** A template's start form, for an app that draws it: what is on screen, what is missing, the prompt it makes. */
+export { fileSizeText, initialStartForm, selectStartPrompt, startFormLayout, startFormProblems, startFormView, startPromptText, startPromptWords } from '@openartifactsai/protocol';
+export type { EmbeddingHost, GalleryEntry, HostMarketplace, HostPlace, InstallAnswer, InstallAnswered, InstallRequest, MarketplaceView, StartField, StartFormLayout, StartFormState, StartFormView, StartProblem, ThirdPartyLevel, TypePackagePreview, TypeView } from '@openartifactsai/protocol';
 export { HarnessClient, NO_REPLY, type ClientCallHandlers, type HarnessClientOptions, type HarnessConnectionState, type HelloExtras } from './client.ts';
 export {
   KIT,
@@ -76,6 +81,7 @@ export {
   type HarnessDaemonStopResult,
   type HarnessOptions,
   type HarnessRuntimeCalls,
+  type HostOptions,
   type OpenRequest,
   type SampleOptions,
   type SampleRound,

@@ -37,6 +37,8 @@ import {
   MARKET_RETRY_MS,
   MARKET_STALE_MS,
   marketStale,
+  mayAddMarkets,
+  mayMakeTemplates,
   marketplacesOf,
   officialCards,
   plainBlock,
@@ -535,6 +537,24 @@ describe('gallery: what a card’s button does', () => {
     assert.equal(cardOffer(card({ standing: 'clash', local: { id: 'translate', version: null, scope: 'user' } })), 'install-as');
     assert.equal(cardOffer(card({ standing: 'installed', local: { id: 'translate', version: '1.0.0', scope: 'installed' } })), 'none');
     assert.equal(cardOffer(card({ standing: 'published-here', local: { id: 'translate', version: '1.0.0', scope: 'user' } })), 'none');
+  });
+
+  it('one the app that carries Open Artifacts does not offer: no button, no start, its details say why', () => {
+    const said = 'My App does not offer page artifacts.';
+    const [blocked] = galleryCards({ markets: [{ ...market('team'), entries: [entry('translate', { blocked: said })] }], sites: [], locals: [] });
+    assert.equal(blocked!.blocked, said);
+    assert.equal(cardOffer(blocked!), 'none');
+    assert.equal(templateFlow(blocked!), 'details');
+    assert.equal(templateCardView(blocked!).state, 'blocked');
+    assert.equal(cardStarts(blocked!, undefined, true), false);
+    // Also over what it would be: installed here before the app ruled it out.
+    assert.equal(templateFlow({ ...blocked!, standing: 'installed', local: { id: 'translate', version: '1.0.0', scope: 'installed' } }), 'details');
+  });
+
+  it('what that app lets the person do, and which marketplaces are its own', () => {
+    const fixed = { name: 'my-app', source: { source: 'directory', path: '/app/templates' }, sourceText: '/app/templates', official: false, fixed: true };
+    assert.deepEqual(marketplacesOf({ marketplaces: [fixed, { ...fixed, name: 'added', fixed: false }] }).map((m) => [m.name, m.fixed]), [['my-app', true], ['added', undefined]]);
+    assert.deepEqual([mayAddMarkets({}), mayAddMarkets({ mayAdd: false }), mayMakeTemplates({}), mayMakeTemplates({ mayMake: false })], [true, false, true, false]);
   });
 
   it('update one installed from this same entry; reinstall one that came from elsewhere', () => {

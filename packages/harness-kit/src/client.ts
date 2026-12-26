@@ -33,7 +33,8 @@ import {
   type ToolDefinition,
   rpcErrorCode,
 } from '@openartifactsai/protocol';
-import { ensureDaemon, readDaemon, type EnsureDaemonOptions } from './daemon.ts';
+import { ensureDaemon, openArtifactsHome, readDaemon, type EnsureDaemonOptions } from './daemon.ts';
+import { servesHost } from './host.ts';
 import { envValue } from './legacy.ts';
 
 /**
@@ -95,6 +96,12 @@ export interface HarnessClientOptions {
 /** Delay before reconnecting a dropped connection, ms, unless {@link HarnessClientOptions.reconnect} says otherwise. */
 const RECONNECT_MS = 2000;
 
+/**
+ * The same after a refusal only the app can lift, where each try starts a daemon and stops it again: a runtime too old
+ * for the home's `host.json` (`unsupported`), or a `host.json` that does not read (`invalid_host`).
+ */
+const REFUSED_MS = 60_000;
+
 /** A session's key in the client: its id when it has one, else its workspace (as the daemon keys sessions). */
 function keyOf(params: SessionParams): string {
   return params.session ? `s:${params.session}` : `w:${params.workspace ?? ''}`;
@@ -120,6 +127,8 @@ export class HarnessClient {
   private ws: WebSocket | null = null;
   private retry: ReturnType<typeof setTimeout> | undefined;
   private failures = 0;
+  /** The last try was refused as {@link REFUSED_MS} says. */
+  private refused = false;
   /** While above 0 (a daemon restart), the client does not reconnect by itself. */
   private holding = 0;
   /** The host stopped the daemon ({@link halt}): nothing connects, so nothing starts it, until {@link resume}. */
@@ -156,8 +165,10 @@ export class HarnessClient {
       return Promise.reject(new OpenArtifactsError('disconnected', 'The open-artifacts daemon was stopped by this app.', { fix: 'Start it again (harness.daemon.start()).' }));
     }
     if (this.ready) return this.ready;
+    this.refused = false;
     this.ready = this.open().catch((error: unknown) => {
       this.ready = null;
+      this.refused = this.options.autoStart !== false && ['unsupported', 'invalid_host'].includes((error as { code?: string })?.code ?? '');
       throw error;
     });
     return this.ready;
@@ -167,6 +178,9 @@ export class HarnessClient {
     const daemon = this.options.daemon ?? {};
     const state = this.options.autoStart === false ? await readDaemon(daemon.home ?? envValue(daemon.env, 'OPEN_ARTIFACTS_HOME')) : await ensureDaemon(daemon);
     if (!state) throw new OpenArtifactsError('no_daemon', 'No open-artifacts daemon is running.');
+    if (this.options.autoStart === false && !servesHost(state, openArtifactsHome(daemon.home ?? envValue(daemon.env, 'OPEN_ARTIFACTS_HOME')))) {
+      throw new OpenArtifactsError('unsupported', 'The running open-artifacts daemon does not go by this home\'s host.json as it is now.', { fix: 'Restart it: Harness.daemon.restart(), or open-artifacts daemon restart.' });
+    }
     this.state = state;
     // The older subprotocol too, second: a daemon from before the rename accepts only that one; a current one picks the first.
     const ws = new WebSocket(`${state.url.replace(/^http/, 'ws')}${HARNESS_PATH}`, [HARNESS_SUBPROTOCOL, LEGACY_HARNESS_SUBPROTOCOL]);
@@ -237,7 +251,7 @@ export class HarnessClient {
     if (this.closed || this.halted || this.holding > 0 || this.retry !== undefined || this.connected) return;
     const min = this.options.reconnect?.minMs ?? RECONNECT_MS;
     const max = Math.max(min, this.options.reconnect?.maxMs ?? RECONNECT_MS);
-    const delay = Math.min(max, min * 2 ** Math.min(this.failures, 16));
+    const delay = Math.max(this.refused ? REFUSED_MS : 0, Math.min(max, min * 2 ** Math.min(this.failures, 16)));
     this.retry = setTimeout(() => {
       this.retry = undefined;
       if (this.closed || this.halted || this.holding > 0 || this.connected) return;

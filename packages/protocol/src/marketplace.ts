@@ -289,11 +289,17 @@ export interface MarketplaceView {
   entries: number | null;
   error: string | null;
   code: MarketplaceErrorCode | null;
+  /** It comes with the app that carries Open Artifacts here (`embedding-host.ts`): the person does not remove it. */
+  fixed?: true;
 }
 
 /** `GET /api/open-artifacts.marketplaces`: the marketplaces, and the notice that their words are their publishers'. */
 export interface MarketplacesResponse {
   marketplaces: MarketplaceView[];
+  /** False: the app that carries Open Artifacts here does not let marketplaces be added. Left out: they may be. */
+  mayAdd?: false;
+  /** False: that app offers no types of the person's own, so there is no template to make here. */
+  mayMake?: false;
   notice: string;
 }
 
@@ -347,6 +353,8 @@ export interface GalleryEntry {
    * told yet, the service not reached).
    */
   installs: number | null;
+  /** Why the app that carries Open Artifacts here does not offer it (`embedding-host.ts`); absent when it does. */
+  blocked?: string;
 }
 
 /** `GET /api/open-artifacts.marketplaces.entries?name=[&refresh=1]`: one marketplace's entries, or why there are none. */

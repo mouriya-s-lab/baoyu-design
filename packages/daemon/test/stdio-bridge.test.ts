@@ -150,6 +150,56 @@ test('in process: session.start reaches a host whose caps say sessions.start, an
   await fake.close();
 });
 
+test('in process: install.request reaches a host whose caps say installs, and install.answer goes back', async () => {
+  const home = tempDir('open-artifacts-fake-home-');
+  const fake = await startFakeDaemon({ home, version: '999.0.0', host: { harness: 'testhost', title: 'My App' } });
+  const run = (): { h: ReturnType<typeof host>; stop: () => Promise<void> } => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const h = host((line) => input.write(line));
+    lines(output, h.take);
+    const running = runStdioBridge({ harness: 'testhost', input, output, log: () => undefined, daemon: { home, env: { ...process.env, OPEN_ARTIFACTS_HOME: home } } });
+    return { h, stop: async () => (input.end(), running) };
+  };
+
+  const quiet = run();
+  await quiet.h.call('hello', { caps: { tools: 'native' } });
+  await assert.rejects(fake.installRequest(), /No handler for install.request/);
+  await quiet.stop();
+
+  const { h, stop } = run();
+  const hello = await h.call('hello', { caps: { installs: true } });
+  assert.ok(hello.result.features.includes('install.request'));
+  const asking = fake.installRequest({ id: 'ins_1', entry: 'report@my-app' });
+  const ask = await h.find((m) => m.method === 'install.request');
+  assert.equal(ask.params.entry, 'report@my-app');
+  h.answer(ask.id as string, { ok: true });
+  const { answer } = await asking;
+  assert.ok((await h.call('install.requests')).result.requests.some((r: { id: string }) => r.id === 'ins_1'));
+  assert.deepEqual((await h.call('install.answer', { id: 'ins_1', answer: 'install' })).result, { state: 'installed', type: 'report' });
+  assert.equal(await answer, 'install');
+  await stop();
+  await fake.close();
+});
+
+test('in process: in an agent\'s session the bridge takes no install requests, whatever is declared', async () => {
+  const home = tempDir('open-artifacts-fake-home-');
+  const fake = await startFakeDaemon({ home, version: '999.0.0' });
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const h = host((line) => input.write(line));
+  lines(output, h.take);
+  const log: string[] = [];
+  const running = runStdioBridge({ harness: 'testhost', input, output, installs: false, log: (line) => log.push(line), daemon: { home, env: { ...process.env, OPEN_ARTIFACTS_HOME: home } } });
+  await h.call('hello', { caps: { installs: true, wake: {} } });
+  assert.deepEqual(fake.hellos[0]?.caps, { wake: {} });
+  await assert.rejects(fake.installRequest(), /No handler for install.request/);
+  assert.match(log.join('\n'), /caps\.installs is ignored/);
+  input.end();
+  await running;
+  await fake.close();
+});
+
 test('in process: session.models reaches a host whose caps say sessions.start and sessions.models, and session.start carries the pick', async () => {
   const home = tempDir('open-artifacts-fake-home-');
   const fake = await startFakeDaemon({ home, version: '999.0.0' });

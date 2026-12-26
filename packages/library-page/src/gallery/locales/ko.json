@@ -96,6 +96,7 @@
   "gallery.installs": "설치 {count}회",
   "gallery.templatesMany": "템플릿 {count}개",
   "gallery.thirdParty": "타사",
+  "gallery.blocked": "사용할 수 없음",
   "gallery.marketRead": "{when} 읽음",
   "gallery.marketNotRead": "아직 읽지 않음",
   "gallery.marketReading": "불러오는 중…",

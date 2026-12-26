@@ -39,7 +39,7 @@ import {
 import { browserPlatform } from '../../shell/export-place.ts';
 import { noteOpening } from '../folder-address.ts';
 import { leaveStartNote } from '../start-note.ts';
-import { appOf, browserAddress, daemonApi, daemonChangelog, daemonSettings, libraryHost, runtimeUpdates, syncFolderHash, syncSettingsHash, type LibraryHostApp } from './page.ts';
+import { appOf, browserAddress, daemonApi, daemonChangelog, daemonSettings, libraryHost, runtimeUpdates, syncFolderHash, syncSettingsHash, templatesOnly, type LibraryHostApp } from './page.ts';
 import { TOKEN_CSS } from './tokens.ts';
 
 const t: Translate = (key, params) => libraryText(locale, key, params);
@@ -170,7 +170,7 @@ function Page() {
   return (
     <EnvProvider env={env}>
       <StoreProvider store={store}>
-        <ArtifactsPage canCreate theme={theme} createSession={false} gallery />
+        <ArtifactsPage canCreate theme={theme} createSession={false} gallery {...(templatesOnly(location.search) ? { only: 'templates' as const } : {})} />
       </StoreProvider>
     </EnvProvider>
   );

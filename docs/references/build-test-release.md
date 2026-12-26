@@ -160,7 +160,7 @@ The Orca plugin's panel tests (`plugins/orca/test/panel.test.tsx`) need Orca ins
 `scripts/type-skills.test.mjs` (in `npm test`) keeps each built-in type's `SKILL.md` within its size budget and its
 `reference/` files reachable by name: see "What goes in `SKILL.md`" in [artifact-types.md](artifact-types.md).
 
-`examples/harness-node` and `examples/harness-stdio` (Python; skipped without `python3`) run against a real daemon in a
+`examples/harness-node`, `examples/host-app` and `examples/harness-stdio` (Python; skipped without `python3`) run against a real daemon in a
 temporary home as part of `npm test`. `open-artifacts doctor --harness <name> --session <id> --json` is the conformance
 run an agent app can put in its own CI (`docs/integrating/testing.md`).
 

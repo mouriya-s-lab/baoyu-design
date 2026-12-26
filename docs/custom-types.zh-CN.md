@@ -269,6 +269,10 @@ sandbox 的框架里，Content-Security-Policy 只放行它自己的地址和模
 open-artifacts unrestrict art_…
 ```
 
+用别人写的模板做的 **design** 和 **design system** 也一样：画板和组件预览里的脚本，只能访问作品自己的文件、模板的
+`openArtifacts.network` 和 Google Fonts，也不能把页面带到别处。编辑和导出照常。这条规则出现之前做的这两类作品
+不受限制。Slides、Docs、Sheets 等其他类型不运行模板里的代码。
+
 你也可以在审阅页面后，明确要求有[完整访问权限](settings.zh-CN.md#agent-权限)的 Agent 运行这条命令。其他网页无法解除限制。
 页面上方的提示写着它受限运行、能访问哪些网站，
 点那里的 **解除限制…**（首页作品卡片的「更多操作」菜单里也有）后，系统会请你确认。确认后，所有打开这个页面的本地

@@ -9,7 +9,7 @@ import type { GalleryEntry, MarketplaceView, TypesResponse } from '@openartifact
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorText, useRead, useSettings, type Read } from '../settings/shared.tsx';
 import { useSites } from '../settings/SiteTypes.tsx';
-import { entriesAnswerOf, marketplacesOf, marketStale } from './logic.ts';
+import { entriesAnswerOf, marketplacesOf, marketStale, mayAddMarkets, mayMakeTemplates } from './logic.ts';
 
 /** A source still reading after this long says it is slow (its own read still runs to the daemon's limit). */
 export const SLOW_MS = 8000;
@@ -39,6 +39,10 @@ export interface MarketState {
 export interface GalleryData {
   /** The marketplaces, in the daemon's order; null before the first answer. */
   markets: MarketplaceView[] | null;
+  /** Whether marketplaces can be added here, and a package installed from a file: not where the app that carries Open Artifacts says no. */
+  mayAdd: boolean;
+  /** Whether the person's own templates have a place here. */
+  mayMake: boolean;
   /** Why the list could not be read ('' when it was). */
   listError: string;
   /** Each marketplace's entries, by name. */
@@ -57,7 +61,7 @@ export interface GalleryData {
 
 export function useGalleryData(): GalleryData {
   const { api } = useSettings();
-  const [list, setList] = useState<{ markets: MarketplaceView[] | null; error: string }>({ markets: null, error: '' });
+  const [list, setList] = useState<{ markets: MarketplaceView[] | null; mayAdd: boolean; mayMake: boolean; error: string }>({ markets: null, mayAdd: false, mayMake: false, error: '' });
   const [entries, setEntries] = useState<Record<string, MarketState>>({});
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
@@ -94,12 +98,12 @@ export function useGalleryData(): GalleryData {
       (value) => {
         if (run !== listRun.current) return;
         const markets = marketplacesOf(value);
-        setList({ markets, error: '' });
+        setList({ markets, mayAdd: mayAddMarkets(value), mayMake: mayMakeTemplates(value), error: '' });
         // A marketplace removed meanwhile is gone from the entries too.
         setEntries((all) => Object.fromEntries(Object.entries(all).filter(([name]) => markets.some((m) => m.name === name))));
         for (const view of markets) loadMarket(view, refresh, !refresh);
       },
-      (failure: unknown) => run === listRun.current && setList((s) => ({ markets: s.markets, error: errorText(failure) })),
+      (failure: unknown) => run === listRun.current && setList((s) => ({ ...s, error: errorText(failure) })),
     );
   }, [api, loadMarket]);
 
@@ -122,5 +126,5 @@ export function useGalleryData(): GalleryData {
     types.again();
   }, [readAll, sites, types]);
 
-  return { markets: list.markets, listError: list.error, entries, sites, types, load, loadMarket, refreshAll, standingChanged };
+  return { markets: list.markets, mayAdd: list.mayAdd, mayMake: list.mayMake, listError: list.error, entries, sites, types, load, loadMarket, refreshAll, standingChanged };
 }

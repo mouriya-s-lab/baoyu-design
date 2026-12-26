@@ -1,0 +1,14 @@
+{
+  "slug": "sprint-review",
+  "uid": "3b1b0a4c-9f64-4a3f-8a52-6f2f7a1a9c03",
+  "name": "Sprint review",
+  "title": "Sprint review",
+  "description": "What the sprint delivered, with numbers.",
+  "summary": "What the sprint delivered, with numbers.",
+  "category": "Documents",
+  "version": "1.0.0",
+  "author": { "name": "My App" },
+  "base": "docs",
+  "skill": "SKILL.md",
+  "intents": ["sprint review"]
+}

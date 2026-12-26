@@ -689,6 +689,12 @@ function agentCases(ctx) {
 }
 
 /**
+ * A page of the type server's own origin to stand in for the Shell's: one of its icons, shown as a document. No answer of
+ * the server that is not a page can: shown as a document those have no origin and run nothing (`NO_PAGE_CSP`).
+ */
+export const hostPage = url => new URL('/_open-artifacts/shell/pwa/icon-192.png', url).href;
+
+/**
  * In the Open Artifacts Shell (a page that frames the editor, `open --shell <origin>` puts `open_artifacts_shell` in its address),
  * the page reports to the Shell (`chrome_report`), answers its hello and commands, and says it applies file changes
  * itself, so the Shell never reloads the frame under the viewer.
@@ -701,8 +707,7 @@ function shellCase(ctx) {
     assert.equal(new URL(out.page_url).search, '', 'the page address without the Shell carries open_artifacts_shell');
     let page;
     try {
-      // The server's own root (plain text, no CSP) stands in for the Shell's page, on the same origin.
-      page = await (await ctx.browser()).load(ctx.origin + '/', { ready: 'document.readyState === "complete"' });
+      page = await (await ctx.browser()).load(hostPage(ctx.origin), { ready: 'document.readyState === "complete"' });
       await page.evaluate(`(() => {
         window.__messages = [];
         addEventListener('message', e => window.__messages.push(e.data));
@@ -751,7 +756,7 @@ function shellCase(ctx) {
       // Messages from another origin are not taken.
       const before = await page.evaluate(`${reports}.length`);
       await page.evaluate(`document.querySelector('iframe').contentWindow.postMessage({ openArtifacts: 'chrome_hello' }, '*')`);
-      // The stand-in Shell page is the server's plain-text root, which has no favicon.
+      // The stand-in for the Shell's page has no favicon.
       assert.deepEqual(page.problems.filter(p => !p.endsWith('/favicon.ico')), [], 'problems in the framed page');
       assert.ok((await page.evaluate(`${reports}.length`)) > before, 'the page ignored a same-origin hello');
     } finally {

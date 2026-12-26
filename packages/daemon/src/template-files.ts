@@ -23,8 +23,8 @@ export const STARTER_BASES: readonly string[] = Object.freeze([...FILE_STARTER_B
  * The files of a template's starter for `base`, relative to that folder with `/`: by the package's path rules (no dot
  * file or folder, no link followed, nothing outside the type folder). Empty when it has no such folder.
  */
-export function starterFiles(type: Pick<TypeInfo, 'dir' | 'base' | 'starter'>, base: string): { dir: string; files: string[] } {
-  const dir = join(type.dir, ...starterFolderOf({ base: type.base, ...(type.starter ? { starter: type.starter } : {}) }, base).split('/'));
+export function starterFiles(type: Pick<TypeInfo, 'dir' | 'declaredBase' | 'starter'>, base: string): { dir: string; files: string[] } {
+  const dir = join(type.dir, ...starterFolderOf({ base: type.declaredBase, ...(type.starter ? { starter: type.starter } : {}) }, base).split('/'));
   const files: string[] = [];
   try {
     // The starter folder itself must be a real folder inside the type folder (not a link that leads elsewhere).

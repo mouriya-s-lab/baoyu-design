@@ -484,7 +484,7 @@
   "restrictedNoticeNone": "제한 모드로 실행됩니다. 다른 사람의 템플릿으로 만들어져 이 아티팩트의 파일에만 접근할 수 있습니다.",
   "restrictedLift": "제한 해제…",
   "restrictedConfirmTitle": "{title}의 제한을 해제할까요?",
-  "restrictedConfirmBody": "해제하면 이 페이지는 직접 만든 페이지처럼 실행됩니다. 모든 사이트에 접속하고 페이지가 쓸 수 있는 모든 기능을 사용할 수 있습니다. {name} 템플릿을 신뢰할 때만 해제하세요.",
+  "restrictedConfirmBody": "해제하면 직접 만든 아티팩트처럼 실행됩니다. 그 안의 스크립트가 모든 사이트에 접속하고 내 아티팩트가 쓸 수 있는 모든 기능을 사용할 수 있습니다. {name} 템플릿을 신뢰할 때만 해제하세요.",
   "restrictedConfirm": "제한 해제",
   "restrictedFailed": "제한 해제 실패: {error}",
   "madeWithTemplate": "{name} 템플릿으로 만듦",

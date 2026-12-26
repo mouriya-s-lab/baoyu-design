@@ -115,6 +115,11 @@ export interface SnapshotRequest {
    * and its clicks, a picture after each. {@link snapshotPageAndRead} answers it as `inner`.
    */
   page?: InnerPage;
+  /**
+   * Refuse every document from another origin than `url`'s, the page itself included: for a page with somebody else's
+   * script in it, which could otherwise carry what it reads away in an address it goes to.
+   */
+  stay?: boolean;
 }
 
 const DEFAULT_READY =
@@ -471,6 +476,17 @@ export async function withChromePage<T>(chrome: string, options: ChromePageOptio
   }
 }
 
+/** Refuses the documents `page` and its frames ask of another origin ({@link SnapshotRequest.stay}). */
+async function stayOnOrigin(page: ChromePage, origin: string): Promise<void> {
+  page.on((method, params) => {
+    if (method !== 'Fetch.requestPaused') return;
+    const { requestId, request } = params as { requestId: string; request: { url: string } };
+    const here = URL.canParse(request.url) && new URL(request.url).origin === origin;
+    void page.send(here ? 'Fetch.continueRequest' : 'Fetch.failRequest', { requestId, ...(here ? {} : { errorReason: 'AccessDenied' }) }).catch(() => undefined);
+  });
+  await page.send('Fetch.enable', { patterns: [{ urlPattern: '*', resourceType: 'Document' }] });
+}
+
 /** Keep Chrome's base64 data intact for previews. Only PNG callers need the decoded bytes. */
 async function capturePage(
   chrome: string, request: SnapshotRequest, format: 'png' | 'jpeg', frameCapture = false,
@@ -487,6 +503,7 @@ async function capturePage(
     if (request.scheme) await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: request.scheme }] });
     // The page inside a viewer: watched from before it loads (./snapshot-look.ts).
     const inner = request.page ? await watchInnerPage(page.devtools, page.sessionId, request.page) : null;
+    if (request.stay) await stayOnOrigin(page, new URL(request.url).origin);
     const loaded = page.loaded();
     const navigated = (await page.send('Page.navigate', { url: request.url })) as { errorText?: string };
     if (navigated.errorText) throw new Error(`the page did not load: ${navigated.errorText}`);

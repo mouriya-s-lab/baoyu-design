@@ -4,6 +4,7 @@
  */
 
 import { artifactUrl, OpenArtifactsError, type ConflictAnswer, type ConflictChoice, type ReplicaConflict, type ReplicaStatus, type ReplicaSyncResult } from '@openartifactsai/protocol';
+import { personStep } from './person-step.ts';
 
 const CHOICES: readonly ConflictChoice[] = ['mine', 'site', 'both'];
 
@@ -84,7 +85,7 @@ export function syncFix(status: ReplicaStatus): string | null {
     case 'offline':
       return status.policy === 'auto' ? 'Go on working on the copy here: it syncs by itself once the site answers.' : 'Go on working on the copy here, and sync again later.';
     case 'signed_out':
-      return `Ask the person to sign in again: open-artifacts site login ${status.site}. Nothing here is lost meanwhile.`;
+      return `${personStep('sharing', `sign in to ${status.siteName} again`, `Ask the person to sign in again: open-artifacts site login ${status.site}.`)} Nothing here is lost meanwhile.`;
     case 'failed':
       return 'Nothing here is lost. Tell the person why it failed; do not sync again until that has changed.';
     default:
@@ -116,7 +117,10 @@ export function localCopyNote(status: ReplicaStatus | null, host: string): strin
   const base = `view_url is the copy on this computer, where you and the person work; what changes there is on ${host} after the next sync. ${when}. To give someone a link, use cloud.view_url, its address on ${host}.`;
   if (!status) return base;
   if (status.state === 'conflict') return `${base} Its sync waits for an answer to ${count(status.conflicts.length, 'conflict')}: Artifact {action: "sync", url} lists them.`;
-  if (status.state === 'signed_out') return `${base} This computer is signed out of ${host}: the person signs in again with open-artifacts site login ${status.site}.`;
+  if (status.state === 'signed_out') {
+    const again = personStep('sharing', 'sign in again', '');
+    return `${base} This computer is signed out of ${host}${again ? `. ${again}` : `: the person signs in again with open-artifacts site login ${status.site}.`}`;
+  }
   if (status.state === 'offline') return `${base} ${host} did not answer the last time; it is tried again.`;
   if (status.state === 'failed' && status.error) return `${base} The last sync failed: ${ended(status.error.message)}`;
   return base;

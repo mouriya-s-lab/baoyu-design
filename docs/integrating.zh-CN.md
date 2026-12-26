@@ -291,6 +291,10 @@ export function cardOf(report) {
 
 `on('artifact')` 报告作品库里每个 `created`、`updated` 或 `removed` 的作品，以及谁改的、改了哪些文件。只有当你的 harness 的某个会话拥有它时，`session` 和 `workspace` 才有值；`removed` 报告不带会话，所以要按链接找卡片：同一个文件里的 `followArtifacts` 会把它从每个会话里删掉。用 `open-artifacts://artifact/<id>` 链接作键：daemon 换端口重启后页面地址会变，`viewUrl(url)` 给出当前地址。
 
+## 可选：作为你产品的一部分来提供
+
+有自己的 Open Artifacts 主目录的应用，可以用 `createHarness` 的 `host` 一次说清产品提供什么：哪些类型、谁做的模板、自己的市场、一开始就装好什么，以及用户在应用的哪里做各种事。之后用 `oa.templates` 在自己的页面里列出、安装模板并开始制作；Agent 需要模板时，由 `host.onInstallRequest` 来问用户。见[把 Open Artifacts 做进你的产品](integrating/host-app.zh-CN.md)和 [`examples/host-app`](../examples/host-app/README.md)。
+
 ## 可选：替页面调用模型
 
 页面可以向模型要一段文字，由用户选谁来回答。给 `createHarness` 传 `sample`，你的应用就成了可选的一项：它用自己的模型和额度回答每一轮，授权、次数上限、缓存和工具的多轮循环仍由 daemon 负责。
@@ -408,6 +412,7 @@ daemon 通过 profile 认识每个 harness：标题、Agent 名字、层级、�
 | 框架、顶层视图、源、缩略图、主题 | [integrating/embedding.zh-CN.md](integrating/embedding.zh-CN.md) |
 | 页面在另一台电脑上的类型 | [integrating/remote-types.zh-CN.md](integrating/remote-types.zh-CN.md) |
 | 哪个运行时会启动、更新、锁定版本 | [integrating/runtime.zh-CN.md](integrating/runtime.zh-CN.md) |
+| 作为你自己产品的一部分来提供：类型、自己的市场、在你的页面里安装 | [integrating/host-app.zh-CN.md](integrating/host-app.zh-CN.md) |
 | 用你应用的模型替页面调用模型 | [integrating/sampling.zh-CN.md](integrating/sampling.zh-CN.md) |
 | 自己写程序为作品生成语音、转写、图片、配乐、音效或视频（媒体来源） | [integrating/media.zh-CN.md](integrating/media.zh-CN.md) |
 | 用一份对应方式把 MCP 服务器的一个工具当作媒体来源 | [integrating/media.zh-CN.md#连接器里的工具](integrating/media.zh-CN.md#连接器里的工具) |

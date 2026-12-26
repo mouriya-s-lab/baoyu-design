@@ -351,7 +351,7 @@
   "restricted.lift": "Remover restrição…",
   "restricted.confirmTitle": "Remover a restrição de {title}?",
   "restricted.from": "Ele foi feito com o modelo de outra pessoa, {name}.",
-  "restricted.confirmBody": "A página dele passará a funcionar como uma página feita por você: pode acessar qualquer site e usar tudo o que uma página pode usar. Remova só se você confia no modelo.",
+  "restricted.confirmBody": "Ele passará a funcionar como um artefato feito por você: seus scripts podem acessar qualquer site e usar tudo o que os seus podem usar. Remova só se você confia no modelo.",
   "restricted.confirm": "Remover restrição",
   "restricted.lifted": "A restrição de {title} foi removida.",
   "saveTemplate.entry": "Salvar como modelo…",

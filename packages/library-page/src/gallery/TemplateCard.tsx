@@ -77,6 +77,7 @@ export const basedOnText = (base: readonly string[] | null, t: Translate): strin
 /** The words of how a card stands, when it says so ({@link TemplateCardView.state}). */
 function stateText(card: GalleryCard, view: TemplateCardView, t: Translate): string {
   if (view.state === null) return '';
+  if (view.state === 'blocked') return t('gallery.blocked');
   if (view.state === 'update') return t('gallery.standing.update');
   return standingText(card, t);
 }

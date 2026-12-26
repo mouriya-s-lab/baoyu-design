@@ -4,11 +4,11 @@
  * home folder.
  */
 
-import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
-import { resolveHomeDetail, type HomeResolution } from '@openartifactsai/harness-kit/legacy';
-import { OpenArtifactsError } from '@openartifactsai/protocol';
+import { isSharedHome, resolveHomeDetail, type HomeResolution } from '@openartifactsai/harness-kit/legacy';
+import { EMBEDDING_HOST_DIRS, EMBEDDING_HOST_FILE, OpenArtifactsError } from '@openartifactsai/protocol';
 
 /**
  * One word of a command line an agent types: as it is, or in double quotes when it has spaces or shell characters
@@ -85,12 +85,15 @@ function realOrResolved(path: string): string {
 /**
  * Why `root` cannot be an artifact's folder, or null: the Open Artifacts home itself, a folder inside it (its records,
  * permissions, keys and logs: a page must never be served from there or write there), or a folder that holds it (a
- * page's files would include them).
+ * page's files would include them). In the home of an app that carries Open Artifacts (`host.json`), the folders inside
+ * its `workspace` can: that is where its artifacts go, and it holds nothing else.
  */
 export function homeRootProblem(root: string, home: string = openArtifactsHome()): string | null {
   const r = realOrResolved(root);
   const h = realOrResolved(home);
   const within = (a: string, b: string): boolean => a === b || a.startsWith(b.endsWith(sep) ? b : b + sep);
+  const workspace = join(h, EMBEDDING_HOST_DIRS.homeWorkspace);
+  if (r !== workspace && within(r, workspace) && existsSync(join(h, EMBEDDING_HOST_FILE)) && !isSharedHome(h)) return null;
   if (within(r, h)) return `${root} is inside the Open Artifacts folder (${home}), which holds its settings and keys: choose a folder outside it.`;
   if (within(h, r)) return `${root} holds the Open Artifacts folder (${home}), which holds its settings and keys: choose a folder that does not.`;
   return null;
@@ -139,6 +142,12 @@ export const files = {
   siteOffers: (): string => join(openArtifactsHome(), 'site-offers.json'),
   /** Install-time cloud presets for machines that cannot set environment variables (`preset.json`, read at start). */
   preset: (): string => join(openArtifactsHome(), 'preset.json'),
+  /** What the app that carries Open Artifacts in this home offers (`embedding-host.ts`). */
+  host: (): string => join(openArtifactsHome(), EMBEDDING_HOST_FILE),
+  /** Templates agents need and the person has not answered about yet (`install-requests.ts`). */
+  installRequests: (): string => join(openArtifactsHome(), 'install-requests.json'),
+  /** Which of the app's `preinstall` entries were installed once: one the person took away stays away. */
+  preinstalled: (): string => join(openArtifactsHome(), 'preinstalled.json'),
   /** The installed types (`types install`): `$OPEN_ARTIFACTS_INSTALLED_TYPES`, else `<home>/types`. */
   installedTypes: (): string => resolve(expandHome(process.env.OPEN_ARTIFACTS_INSTALLED_TYPES || join(openArtifactsHome(), 'types'))),
   /** Where each installed type came from (`types.json`, {@link InstalledTypesIndex}). */

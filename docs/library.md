@@ -160,7 +160,7 @@ and **Start** (or **Copy**) installs it and goes on. A template from another mar
 what it would install, read from its files. The official templates show only while the official marketplace can be read;
 see [Templates on the home page](custom-types.md#templates-on-the-home-page).
 
-An artifact's card says, in **More actions**, which template it was made with. A page made with someone else's
+An artifact's card says, in **More actions**, which template it was made with. A page, a design or a design system made with someone else's
 template runs restricted until you lift it there (**Lift restriction…**, which asks first). **Save as template…** keeps
 an artifact of a built-in type as a template of your own ([Make one](custom-types.md#make-one)).
 

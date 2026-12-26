@@ -206,8 +206,7 @@ that alone is no reason to refuse an artifact they asked for.`;
 
 const STEP_TYPE = `**Type.** Take the type id from the first word after \`/{{command}}\`, or from the request (see above). A
    type's address in the request (\`open-artifacts://type/<id>\`, or \`open-artifacts://type/<slug>@<marketplace>\` for a
-   marketplace's template, as the prompt in a template's start form or details on the home page gives it) names that
-   type exactly: create it with that \`type_url\` as given, skip \`quickstart\`, and choose no other. If a named
+   marketplace's template, as the prompt in a template's start form or details gives it) names that type exactly: create it with that \`type_url\` as given, skip \`quickstart\`, and choose no other. If a named
    template or \`<slug>@open-artifacts\` is not installed on this computer yet, Open Artifacts automatically searches
    the official marketplace (\`open-artifacts\`), installs an exact match, and starts using it (mention in one line of
    your reply that you installed it from the official marketplace). When a non-official marketplace entry answers

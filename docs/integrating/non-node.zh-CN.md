@@ -111,6 +111,10 @@ result = call("tools.call", {"name": "Artifact", "arguments": {"action": "quicks
 
 把 `tools.list` 里的 `Artifact`、`ArtifactData` 和 `ArtifactComments` 交给你的 Agent（每个都有 JSON Schema），用 `tools.call` 运行它们，并始终带上 `caller`。Agent 需要的 skill 文本来自 `skill.get`（[命令与 skill](../integrating.zh-CN.md#命令与-skill)）。
 
+## 有自己的类型和模板的产品
+
+把 Open Artifacts 作为产品一部分来提供的应用，在启动 daemon 之前把 `host.json` 写进自己的主目录；caps 里有 `installs` 时处理 `install.request`（[把 Open Artifacts 做进你的产品](host-app.zh-CN.md#不用-javascript-时)）。
+
 ## 另见
 
 - [`examples/harness-stdio`](../../examples/harness-stdio/README.md)：一个完整的 Python 宿主，对着真实 daemon 测试过

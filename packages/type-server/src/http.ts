@@ -193,6 +193,13 @@ export function sendFrameDenied(res: ServerResponse, status: number, reason: Fra
   send(res, status, html, MIME.html!, { 'content-security-policy': `default-src 'none'; script-src 'unsafe-inline'${ancestors ? `; frame-ancestors ${ancestors}` : ''}` });
 }
 
+/**
+ * The policy of an answer that is no page: shown as a document it has no origin, runs nothing and loads nothing. Without
+ * one, a script that may load only this server's addresses (`restrictedEditorCsp`) would frame such an answer and use
+ * its window, which nothing holds.
+ */
+export const NO_PAGE_CSP = "default-src 'none'; sandbox";
+
 /** Sends an error as `{code, message, …}`. */
 export function sendError(res: ServerResponse, error: unknown): void {
   if (res.headersSent) {
@@ -200,11 +207,11 @@ export function sendError(res: ServerResponse, error: unknown): void {
     return;
   }
   if (error instanceof HttpError) {
-    sendJson(res, error.status, { code: error.code, message: error.message, ...(error.extra ?? {}) });
+    sendJson(res, error.status, { code: error.code, message: error.message, ...(error.extra ?? {}) }, { 'content-security-policy': NO_PAGE_CSP });
     return;
   }
   const message = error instanceof Error ? error.message : String(error);
-  sendJson(res, 500, { code: 'unavailable', message });
+  sendJson(res, 500, { code: 'unavailable', message }, { 'content-security-policy': NO_PAGE_CSP });
 }
 
 /** True when the Host header names this machine (blocks DNS-rebinding pages). */

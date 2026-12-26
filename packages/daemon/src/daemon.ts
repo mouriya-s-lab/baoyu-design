@@ -193,9 +193,10 @@ import {
   packageFileName,
   parseGithubTypeSource,
   type GithubTypeSource,
-  entryKey,
-  OFFICIAL_MARKETPLACE,
-  type InstalledOfficialTemplate,
+  type InstalledDirectTemplate,
+  hostRefusal,
+  hostTitle,
+  parseEntryKey,
 } from '@openartifactsai/protocol';
 import { archiveEntries, sendArchive as sendFolderArchive, zipBytes } from '@openartifactsai/server-sdk/zip';
 import { DATA_TYPE, DataRefresher } from './data-refresh.ts';
@@ -216,7 +217,7 @@ import { McpEventsHub } from './mcp-events.ts';
 import type { PreviewRequest } from './mcp-preview.ts';
 import { nudgeableSession, nudgeReady, nudgeSession } from './nudge.ts';
 import { antigravitySubagent, sessionModelInfo } from './session-info.ts';
-import { sessionInfoOf, startOf } from './harness-profiles.ts';
+import { harnessProfile, sessionInfoOf, startOf } from './harness-profiles.ts';
 import { profileSessionModels, profileStarterHarness, profileStarters, startProfileSession } from './session-starter.ts';
 import { AppLinks, linkMessage, type OfferedLink } from './app-links.ts';
 import { SessionOpener } from './session-open.ts';
@@ -258,7 +259,10 @@ import {
   installedLookup,
   siteTypeStanding,
 } from './type-packages.ts';
+import { currentHost, embeddingHost, hostWarning } from './embedding-host.ts';
+import { InstallRequests } from './install-requests.ts';
 import { githubTypePackage, marketplaceReason, Marketplaces } from './marketplaces.ts';
+import { oursOnly, personDecides, personStep, productName } from './person-step.ts';
 import { RuntimeManager } from './runtime.ts';
 import { CardPictures, cardAddress, pictureSize } from './card-pictures.ts';
 import { daemonChangelog } from './changelog.ts';
@@ -296,12 +300,12 @@ import { McpSampling } from './models/mcp-sampling.ts';
 import type { CliSource } from './models/cli/index.ts';
 import { ArtifactTitles } from './artifact-titles.ts';
 import { Tools, type ShareAccess } from './tools.ts';
-import { BUILTIN_TYPE_IDS, TypeRegistry, isBuiltinPage, isPageType, isSiteKindType, isTemplateType, siteRefusal, typeLocation, type ListedType, type TypeInfo } from './types.ts';
+import { BUILTIN_TYPE_IDS, TypeRegistry, isBuiltinPage, isHere, isPageType, isSiteKindType, isTemplateType, siteRefusal, typeLocation, type ListedType, type TypeInfo } from './types.ts';
 import { saveStartFile, stageStartRequest, startFilesOf, startedTakeOverPrompt, takeStartRequest, waitingStartRequest } from './start-request.ts';
 import { startPromptBaseOf, startRequestFor, templateViewFields, typeViewTemplateFields } from './templates.ts';
 import { PageMetaCache, type PageMeta, type PageThumbnail } from './page-meta.ts';
 import { checkType, newType, setProjectTrusted, setTypeEnabled, typeFromPage, typeFromSaved } from './type-authoring.ts';
-import { newTemplate, templateFromArtifact, templateFromSkill } from './template-authoring.ts';
+import { basesOf, newTemplate, templateFromArtifact, templateFromSkill } from './template-authoring.ts';
 import { WakeRouter, type WakeItem, type WakeResult } from './wake.ts';
 import { askAttachments, markAskAttachmentsSent, saveAskAttachment } from './ask-attachments.ts';
 import { acceptWebSocket, type WebSocketConnection } from '@openartifactsai/server-sdk/ws';
@@ -344,6 +348,10 @@ export const UI_PATHS = { shell: '/_open-artifacts/shell/', home: '/_open-artifa
  */
 export const LIBRARY_PATH = `${UI_PATHS.home}library/`;
 
+/** How long a `preinstall` entry that could not be read waits for the next try, ms. */
+const PREINSTALL_RETRY_MS = 5 * 60_000;
+/** The longest a call that needs a template waits for `preinstall` to end. */
+const PREINSTALL_WAIT_MS = 10_000;
 const PAGE_IDLE_MS = Number(process.env.OPEN_ARTIFACTS_PAGE_IDLE_MS ?? 15 * 60_000);
 /** How long a long action may run before its end is no longer delivered. */
 const TASK_TTL_MS = 24 * 60 * 60_000;
@@ -499,6 +507,10 @@ function sendHtml(res: ServerResponse, html: string, contentSecurityPolicy: stri
 }
 
 /** A static type of an untrusted root (installed, or a project not trusted yet): its page is framed by the Shell. */
+/** What an agent is told of `types.install`, `types.update` and `types.uninstall` ({@link personDecides}). */
+const TYPE_CHANGES = 'Installing, updating and uninstalling a type are';
+const TYPE_CHANGES_HOW = 'run open-artifacts types install | update | uninstall in their own terminal, or use the Types tab of the home page';
+
 const restrictedStatic = (type: { trusted: boolean; entry: { kind: string } | null } | null | undefined): boolean => !!type && !type.trusted && type.entry?.kind === 'static';
 
 function readBody(req: IncomingMessage, limit = 4 << 20): Promise<Buffer> {
@@ -877,7 +889,12 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
   /** Short-lived cache of `nudgeReady(harness)` so listing many artifacts checks an app's hub/command at most every 2 s. */
   private readonly nudgeChecks = new Map<string, { at: number; ok: boolean }>();
   /** In-flight automatic installs of official marketplace templates, keyed by slug. */
-  private readonly officialInstalling = new Map<string, Promise<InstalledOfficialTemplate & { alreadyInstalled?: boolean }>>();
+  private readonly entryInstalling = new Map<string, Promise<InstalledDirectTemplate & { alreadyInstalled?: boolean }>>();
+  /** Templates agents need that the person decides about, in an app that carries Open Artifacts. */
+  private readonly installRequests: InstallRequests;
+  /** When {@link preinstall} last ran with something left to do; `Infinity`: nothing is left. */
+  private preinstallAt = Infinity;
+  private preinstalling: Promise<void> | null = null;
   readonly wake: WakeRouter;
   readonly servers: TypeServers;
   readonly tools: Tools;
@@ -975,6 +992,8 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
     ensureDir(openArtifactsHome(), 0o700);
     ensureDir(files.logs());
     this.preset = readPreset();
+    // Read again for each daemon: a limit that does not read stops the start (`embedding-host.ts`).
+    const host = embeddingHost({ fresh: true });
     this.settings = loadSettings(this.preset);
     this.wantPort = options.port ?? this.settings.serverPort;
     this.idleMs = options.idleMs ?? Number(process.env.OPEN_ARTIFACTS_IDLE_MS ?? 30 * 60_000);
@@ -984,6 +1003,9 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
     this.homeDir = resolve(options.homeDir ?? defaultUiDir('home'));
     this.logFile = files.daemonLog();
     const log = (line: string): void => this.log(line);
+    if (host) log(`this home belongs to ${hostTitle(host.host)} (${host.host.harness}): ${files.host()}, sha256 ${host.digest}`);
+    const unread = hostWarning();
+    if (unread) log(unread);
     this.types = new TypeRegistry(() => this.settings, options.builtinTypesDir !== undefined ? { builtinDir: options.builtinTypesDir } : {});
     this.statistics = new Statistics({
       settings: () => loadSettings(this.preset),
@@ -1393,10 +1415,17 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
       available: (intent) => this.marketplaces.available(intent, new Set(this.localTypes().map((t) => t.uid).filter((u): u is string => !!u))),
       // A type_url naming a template's entry (`<slug>@<marketplace>`): the same, never the network.
       entry: (slug, marketplace) => this.marketplaces.lookup(slug, marketplace),
-      // Official marketplace on-demand lookup and automatic install for missing templates.
-      resolveOfficial: (typeId) => this.marketplaces.resolveOfficial(typeId),
-      installOfficial: (slug, caller) => this.installOfficialType(slug, caller),
-      officialQuickstart: (intent) => this.marketplaces.officialQuickstart(intent, new Set(this.localTypes().map((t) => t.uid).filter((u): u is string => !!u))),
+      // On-demand lookup and automatic install of missing templates, from the marketplaces an agent installs from.
+      resolveDirect: async (typeId) => {
+        // The app's own templates are on their way: the first call after a start waits for them, not for a network that is
+        // not there.
+        await Promise.race([this.preinstalling, new Promise((done) => setTimeout(done, PREINSTALL_WAIT_MS).unref())]);
+        return this.marketplaces.resolveDirect(typeId);
+      },
+      installDirect: (entry, caller) => this.installEntry(entry, { by: sessionKeyOf(caller) ?? caller.harness, workspace: caller.workspace, agent: true }),
+      requestInstall: (entry, caller) => this.installRequests.ask(entry, caller),
+      asksInstall: (caller) => this.installRequests.asks(caller),
+      directQuickstart: (intent) => this.marketplaces.directQuickstart(intent, new Set(this.localTypes().map((t) => t.uid).filter((u): u is string => !!u))),
       // The library page, or the home page when this build has none.
       homeUrl: () => `${this.origin}${existsSync(join(this.homeDir, 'library', 'index.html')) ? LIBRARY_PATH : '/'}`,
       openPage: (record) => this.openPage(record),
@@ -1483,7 +1512,20 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
         return { version: policy === 'off' || policy === 'bundled' ? null : (status.check?.available ?? null), registry: status.registry };
       },
     });
+    this.installRequests = new InstallRequests({
+      takes: () => {
+        const app = currentHost()?.harness;
+        return !!app && harnessProfile(app).caps?.installs === true;
+      },
+      send: (request) => this.harnesses.askInstall(request),
+      install: async (entry) => (await this.installEntry(entry, { by: 'the person, for an agent', workspace: null })).id,
+      installed: (entry) => this.installedFrom(entry),
+      known: (entry) => Object.hasOwn(this.settings.marketplaces ?? {}, parseEntryKey(entry)?.marketplace ?? ''),
+      tell: (session, message) => this.wake.send(session, message),
+      log,
+    });
     this.harnesses = new HarnessHub({
+      installs: this.installRequests,
       runtime: this.runtime,
       token: this.token,
       version: VERSION,
@@ -1749,7 +1791,7 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
       }
     }
     this.hosts = new Set([`127.0.0.1:${this.port}`, `localhost:${this.port}`, `[::1]:${this.port}`]);
-    const state: DaemonState = { url: this.origin, port: this.port, pid: process.pid, token: this.token, version: VERSION, startedAt: new Date().toISOString() };
+    const state: DaemonState = { url: this.origin, port: this.port, pid: process.pid, token: this.token, version: VERSION, startedAt: new Date().toISOString(), ...((host) => (host ? { host: host.digest } : {}))(embeddingHost()) };
     if (!this.workspaceFoldersOnly) await this.ownerAccess.restore();
     writeJson(files.daemon(), state, 0o600);
     this.timer = setInterval(() => this.tick(), 30_000);
@@ -1773,6 +1815,7 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
     } catch (error) {
       this.log(`runtime: registering this runtime failed: ${(error as Error)?.message ?? error}`);
     }
+    this.runPreinstall();
     this.titles.recover();
     // Links handed out before a restart keep working: open what is shared again.
     void this.remountShared();
@@ -1957,6 +2000,7 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
 
   private tick(): void {
     const now = Date.now();
+    if (now - this.preinstallAt > PREINSTALL_RETRY_MS) this.runPreinstall();
     for (const [key, task] of this.tasks) {
       if (now - task.at > TASK_TTL_MS) {
         this.tasks.delete(key);
@@ -2477,7 +2521,7 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
 
   private notFound(req: IncomingMessage, res: ServerResponse): void {
     req.resume();
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }).end('Not found');
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'none'; sandbox" }).end('Not found');
   }
 
   /** A file under `dir` (no path escapes, no dot files), for GET and HEAD. */
@@ -2711,10 +2755,15 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     }
     // A restricted static type's page stays on a page origin of this daemon: frame-src holds every navigation of the
     // Shell's frame, the page's own too (CSP host sources cannot spell an id with '_': any page origin on this port).
+    // So does the editor of an artifact whose boards came from a template the person did not write: the type server
+    // holds what it loads (`restrictedEditorCsp`), and a script there can still send the editor's own frame elsewhere.
     const port = this.portOf(req);
-    const policy = restrictedStatic(this.typeOf(record))
+    const type = this.typeOf(record);
+    const policy = restrictedStatic(type)
       ? this.ownerRequests.has(req) ? `frame-src ${new URL(await this.ownerAccess.address(this.frameOrigin(id))).origin}` : `frame-src http://*.frame.localhost${port ? `:${port}` : ''}`
-      : null;
+      : record.restricted && type?.entry?.kind === 'server' && type.runtime !== 'frame'
+        ? `frame-src ${this.ownerRequests.has(req) ? new URL(await this.ownerAccess.address(localTypeOrigin(type.id, String(this.port)))).origin : this.editorsByName ? localTypeOrigin(type.id, port) : 'http://127.0.0.1:*'}`
+        : null;
     sendHtml(res, this.inChosenLanguage(template ?? FALLBACK_SHELL).replace(BOOT_PLACEHOLDER, () => scriptJson(boot)), policy);
   }
 
@@ -2862,6 +2911,8 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
 
   private async duplicate(record: ArtifactRecord, name?: string): Promise<ArtifactRecord> {
     const source = this.store.authorizedRoot(record);
+    const blocked = this.typeOf(record)?.blocked;
+    if (blocked) throw new OpenArtifactsError('unsupported', blocked.reason);
     const workspace = record.workspaceDirectory;
     const inherited = {
       type: record.type, typeSource: record.typeSource, typeRelease: record.typeRelease, typeUid: record.typeUid ?? null, owner: record.owner,
@@ -3094,7 +3145,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     const { find } = captureRecipe(record.type);
     // No recipe: the frame the page host draws the editor in (on the page itself, not one inside the editor).
     const area = areaScript(find === 'null' ? `document === window.document ? document.querySelector('iframe') : null` : find);
-    const take = this.viewPictures.then(() => snapshotPage(chrome, { url: at.href, width, height, area }));
+    const take = this.viewPictures.then(() => snapshotPage(chrome, { url: at.href, width, height, area, stay: !!record.restricted && this.typeOf(record)?.runtime !== 'frame' }));
     this.viewPictures = take.catch(() => undefined);
     return take;
   }
@@ -3254,6 +3305,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
       server: this.servers.status(type.id),
       runnable: type.runnable,
       enabled: type.enabled,
+      ...(type.blocked ? { blocked: type.blocked.reason } : {}),
       shadowedBy: type.shadowedBy,
       version: type.version,
       problems: type.problems,
@@ -3301,20 +3353,20 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     if (from) return from;
     const personOnly: string[] = [LIBRARY_ROUTES.typesEnable, LIBRARY_ROUTES.typesDisable, LIBRARY_ROUTES.typesTrust];
     if (personOnly.includes(name) && this.agentDenied(req, 'type-enable')) {
-      return 'Turning a type on or off and trusting a project are for the person to decide: they run it in their own terminal, or use the Types tab of the home page.';
+      return personDecides('Turning a type on or off and trusting a project are', 'settings', 'run it in their own terminal, or use the Types tab of the home page');
     }
     if (name === LIBRARY_ROUTES.typesAttribution && this.agentDenied(req, 'config-set')) {
-      return 'Changing template attribution is for the person to decide: they use Settings → Types or More options on the home page, or run open-artifacts config set templateAttribution in their own terminal.';
+      return personDecides('Changing template attribution is', 'settings', 'use Settings → Types or More options on the home page, or run open-artifacts config set templateAttribution in their own terminal');
     }
     const sites: string[] = [LIBRARY_ROUTES.typesPublish, LIBRARY_ROUTES.typesUnpublish];
     if (sites.includes(name) && this.agentDenied(req, 'type-publish')) {
-      return 'Publishing a type to a site and taking it off are for the person to decide: they run open-artifacts types publish | unpublish in their own terminal.';
+      return personDecides('Publishing a type to a site and taking it off are', 'sharing', 'run open-artifacts types publish | unpublish in their own terminal');
     }
-    // `types.install` is checked in `typesCall` once the staged package is read, because official marketplace entries
-    // may be installed by an agent session while third-party packages remain person-only unless full access is set.
+    // `types.install` is checked in `typesCall` once the staged package is read, because entries of the marketplaces an
+    // agent installs from may be installed by its session while any other package is person-only unless full access is set.
     const installs: string[] = [LIBRARY_ROUTES.typesUninstall, LIBRARY_ROUTES.typesUpdate];
     if (installs.includes(name) && this.agentDenied(req, 'type-install')) {
-      return "Installing, updating and uninstalling a type are for the person to decide: they run open-artifacts types install | update | uninstall in their own terminal, or use the Types tab of the home page.";
+      return personDecides(TYPE_CHANGES, 'templates', TYPE_CHANGES_HOW);
     }
     return null;
   }
@@ -3375,11 +3427,16 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     const project = typeof body.project === 'string' && body.project ? body.project : null;
     if (project !== null && !isAbsolute(project)) throw new OpenArtifactsError('invalid_argument', 'project: the project folder, as an absolute path.');
     const o = { settings: this.settings, registry: this.types, workspace: workspace ?? (body.scope === 'project' ? project : null) ?? this.settings.homeWorkspace };
-    const changed = (): void => {
-      this.settings = loadSettings(this.preset);
-      this.broadcast({ type: 'types/changed' });
-    };
+    const changed = (): void => this.typesChanged();
     const R = LIBRARY_ROUTES;
+    if (name === R.typesNew || name === R.typesFrom) {
+      const host = currentHost();
+      // A template from an artifact is on that artifact's type unless it says another.
+      const made = body.asTemplate === true && !body.base ? this.store.require(body.artifact).type : null;
+      const from = made && BUILTIN_TYPE_IDS.includes(made) ? made : body.base;
+      const refused = host && hostRefusal(host, { id: String(body.id ?? 'new'), scope: 'user', base: from ? basesOf(from) : [] });
+      if (refused) throw new OpenArtifactsError('unsupported', refused.reason, { status: 403 });
+    }
     switch (name) {
       case R.typesNew: {
         // With base: a template on built-in types (template-authoring.ts), not a type with a page of its own.
@@ -3480,6 +3537,8 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
       case R.typesEnable:
       case R.typesDisable: {
         const enabled = name === R.typesEnable;
+        const blocked = enabled ? this.types.get(String(body.id ?? ''), o.workspace)?.blocked : undefined;
+        if (blocked) throw new OpenArtifactsError('unsupported', blocked.reason, { status: 403 });
         const out = setTypeEnabled(body.id, enabled);
         this.log(`audit: turned the type ${String(body.id)} ${enabled ? 'on' : 'off'}, asked by ${this.askedBy(req, name)}`);
         changed();
@@ -3519,17 +3578,16 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         }
         const hash = String(body.sha256 ?? '');
         if (name === R.typesInstall && this.agentDenied(req, 'type-install')) {
-          let official = false;
+          let direct = false;
           try {
-            const candidate = stagedPackage(hash);
-            official = this.marketplaces.officialInstall(candidate.marketplace) && this.marketplaces.officialAllowed();
+            direct = this.marketplaces.installsDirectly(stagedPackage(hash).marketplace?.name ?? '');
           } catch {
-            official = false;
+            // Not staged: refused below as any other.
           }
-          if (!official) {
+          if (!direct) {
             throw new OpenArtifactsError(
               'not_granted',
-              "Installing, updating and uninstalling a type are for the person to decide: they run open-artifacts types install | update | uninstall in their own terminal, or use the Types tab of the home page.",
+              personDecides(TYPE_CHANGES, 'templates', TYPE_CHANGES_HOW),
               { status: 403 },
             );
           }
@@ -3537,7 +3595,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         const staged = stagedPackage(hash);
         const as = name === R.typesUpdate ? id : typeof body.as === 'string' && body.as ? body.as : null;
         const expectUid = name === R.typesUpdate ? updateSource(id!).uid : undefined;
-        const pkg = await readTypePackage(staged.bytes, staged.source, { as, registry: this.types });
+        const pkg = await readTypePackage(staged.bytes, staged.source, { as, registry: this.types, entry: staged.marketplace ? `${staged.marketplace.slug}@${staged.marketplace.name}` : null });
         if (name === R.typesUpdate && pkg.preview.id !== id) throw new OpenArtifactsError('invalid_argument', `That package installs ${pkg.preview.id}, not ${id}.`);
         // Its folder is about to be replaced: the server working in it ends first (the next open starts the new one).
         await this.servers.release(pkg.preview.id);
@@ -3608,45 +3666,36 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
   }
 
   /**
-   * Automatically fetches, verifies and installs an entry of the official marketplace (`<slug>@open-artifacts`).
-   * Deduplicates concurrent installs of the same slug, refuses to overwrite or get shadowed by a local type of a
-   * different uid, broadcasts `types/changed`, and records the anonymous install statistic only when allowed.
+   * Fetches, verifies and installs an entry (`<slug>@<marketplace>`) for whoever may: an agent, from a marketplace it
+   * installs from by itself (`Marketplaces.installsDirectly`); the person who said yes to an agent's request; the app
+   * that carries Open Artifacts, for its `preinstall`. Two installs of one entry at once share one. A local type of the
+   * same id and another uid is neither replaced nor hidden. Only the official marketplace's templates are counted.
    */
-  private async installOfficialType(slug: string, caller: SessionRef): Promise<InstalledOfficialTemplate & { alreadyInstalled?: boolean }> {
-    const key = slug.toLowerCase();
-    const pending = this.officialInstalling.get(key);
+  private async installEntry(entry: string, asked: { by: string; workspace: string | null; agent?: boolean }): Promise<InstalledDirectTemplate & { alreadyInstalled?: boolean }> {
+    if (asked.agent && !this.marketplaces.installsDirectly(parseEntryKey(entry)?.marketplace ?? '')) {
+      throw new OpenArtifactsError('not_granted', `An agent does not install ${entry} by itself on this computer.`, { status: 403 });
+    }
+    const key = entry.toLowerCase();
+    const pending = this.entryInstalling.get(key);
     if (pending) return pending;
-    const work = this.runInstallOfficialType(slug, caller).finally(() => this.officialInstalling.delete(key));
-    this.officialInstalling.set(key, work);
+    const work = this.runInstallEntry(entry, asked).finally(() => this.entryInstalling.delete(key));
+    this.entryInstalling.set(key, work);
     return work;
   }
 
-  private async runInstallOfficialType(slug: string, caller: SessionRef): Promise<InstalledOfficialTemplate & { alreadyInstalled?: boolean }> {
-    if (!this.marketplaces.officialAllowed()) {
-      throw new OpenArtifactsError('not_granted', 'The official marketplace is not enabled or allowed on this computer.', { status: 403 });
-    }
-    const entry = entryKey(slug, OFFICIAL_MARKETPLACE.name);
+  private async runInstallEntry(entry: string, asked: { by: string; workspace: string | null }): Promise<InstalledDirectTemplate & { alreadyInstalled?: boolean }> {
     const got = await this.marketplaces.entryPackage(entry);
-    if (!got.official) {
-      throw new OpenArtifactsError('not_granted', `${entry} is not an entry of the official marketplace.`, { status: 403 });
-    }
+    const { official } = got;
+    const { name: marketplace, slug } = got.marketplace;
+    // One of a folder the app does not use (`types.local`) is not here: it neither stands in for the template nor hides it.
+    const types = this.types.list(asked.workspace, { includeShadowed: true }).filter(isHere);
     // If a type with this uid is already present locally (under another id, or disabled), reuse it without reinstalling.
-    const existingByUid = this.types.list(caller.workspace, { includeShadowed: true }).find((t) => t.uid === got.uid);
-    if (existingByUid) {
-      return {
-        entry,
-        id: existingByUid.id,
-        name: existingByUid.name,
-        version: existingByUid.version ?? '',
-        marketplace: OFFICIAL_MARKETPLACE.name,
-        official: true,
-        alreadyInstalled: true,
-      };
-    }
+    const here = types.find((t) => t.uid === got.uid);
+    if (here) return { entry, id: here.id, name: here.name, version: here.version ?? '', marketplace, official, alreadyInstalled: true };
     // Refuse to install if a non-installed local type (builtin, user, project, extra) already occupies this id with a different uid.
-    const clash = this.types.list(caller.workspace, { includeShadowed: true }).find((t) => t.id === got.marketplace.slug && t.uid !== got.uid);
+    const clash = types.find((t) => t.id === slug && t.uid !== got.uid);
     if (clash) {
-      throw new OpenArtifactsError('conflict', `Another local type already uses the id ${got.marketplace.slug} (${clash.scope}).`, {
+      throw new OpenArtifactsError('conflict', `Another local type already uses the id ${slug} (${clash.scope}).`, {
         fix: `Install ${entry} under another id: open-artifacts types install ${entry} --as <id>.`,
       });
     }
@@ -3657,20 +3706,69 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     await this.servers.release(pkg.preview.id);
     const had = Object.values(installedIndex().types).some((t) => t.uid === pkg.preview.uid);
     const installed = await installTypePackage(pkg, { marketplace: got.marketplace });
-    this.log(`audit: automatically installed the official template ${installed.id} ${installed.version} (uid ${installed.uid}, sha256 ${installed.sha256}) from ${installed.source} at ${installed.dir}, asked by ${sessionKeyOf(caller) ?? caller.harness}`);
+    this.log(`audit: automatically installed the ${official ? 'official ' : ''}template ${installed.id} ${installed.version} (uid ${installed.uid}, sha256 ${installed.sha256}) from ${installed.source} at ${installed.dir}, asked by ${asked.by}`);
+    this.typesChanged();
+    if (!had && this.marketplaces.officialInstall(got.marketplace)) this.statistics.installed(slug, installed.version, undefined);
+    return { entry, id: installed.id, name: installed.name, version: installed.version, marketplace, official };
+  }
+
+  /** Runs {@link preinstall} beside everything else; a call that needs a template waits for it ({@link preinstalling}). */
+  private runPreinstall(): void {
+    this.preinstalling ??= this.preinstall()
+      .catch((error: unknown) => this.log(`preinstall: ${(error as Error)?.message ?? error}`))
+      .finally(() => (this.preinstalling = null));
+  }
+
+  /** The installed types changed: read the settings again, tell the pages, and settle what waited for one of them. */
+  private typesChanged(): void {
     this.settings = loadSettings(this.preset);
     this.broadcast({ type: 'types/changed' });
-    if (!had && this.marketplaces.officialInstall(got.marketplace)) {
-      this.statistics.installed(got.marketplace.slug, installed.version, undefined);
+    this.installRequests.refresh();
+  }
+
+  /** The id of the type installed here from an entry (`<slug>@<marketplace>`), or null. */
+  private installedFrom(entry: string): string | null {
+    const key = parseEntryKey(entry);
+    return (key && Object.values(installedIndex().types).find((t) => t.marketplace?.slug === key.slug && t.marketplace.name === key.marketplace)?.id) || null;
+  }
+
+  /**
+   * Installs what the app that carries Open Artifacts asks for in `preinstall`, each once: one the person took away
+   * stays away. One of a marketplace in a folder (the app's own files) follows that folder: a newer app's templates
+   * replace the older ones at its next start. What cannot be read now (offline) is tried again ({@link tick}).
+   */
+  private async preinstall(): Promise<void> {
+    const wanted = currentHost()?.preinstall ?? [];
+    if (!wanted.length) return;
+    this.preinstallAt = Date.now();
+    const kept = readJson<{ entries?: Record<string, string> } | null>(files.preinstalled(), null)?.entries ?? {};
+    let failed = false;
+    for (const entry of wanted) {
+      try {
+        const id = this.installedFrom(entry);
+        const folder = this.settings.marketplaces?.[parseEntryKey(entry)!.marketplace]?.source.source === 'directory';
+        if (id && folder) await this.followFolder(entry, id);
+        else if (!id && !kept[entry]) await this.installEntry(entry, { by: `preinstall of ${productName()}`, workspace: null });
+        kept[entry] ??= new Date().toISOString();
+      } catch (error) {
+        failed = true;
+        this.log(`preinstall ${entry}: ${(error as Error)?.message ?? error}`);
+      }
     }
-    return {
-      entry,
-      id: installed.id,
-      name: installed.name,
-      version: installed.version,
-      marketplace: OFFICIAL_MARKETPLACE.name,
-      official: true,
-    };
+    writeJson(files.preinstalled(), { entries: kept });
+    if (!failed) this.preinstallAt = Infinity;
+  }
+
+  /** Brings a preinstalled template to what its marketplace's folder holds now. */
+  private async followFolder(entry: string, id: string): Promise<void> {
+    const got = await this.marketplaces.entryPackage(entry, { fresh: true });
+    const known = installedIndex().types[id];
+    if (!known || known.marketplace?.at === got.marketplace.at || known.uid !== got.uid) return;
+    const pkg = await readTypePackage(got.bytes, got.source, { as: id, registry: this.types, entry });
+    await this.servers.release(id);
+    const installed = await installTypePackage(pkg, { expectUid: known.uid, marketplace: got.marketplace });
+    this.log(`audit: updated the preinstalled template ${id} from ${known.version} to ${installed.version} (sha256 ${installed.sha256})`);
+    this.typesChanged();
   }
 
   /**
@@ -3689,7 +3787,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     const refusal =
       this.originRefusal(req, name) ??
       (!get && (name === R.statisticsSet ? this.agentDenied(req, 'config-set') : agent)
-        ? 'The anonymous statistics are for the person to decide on: they use Settings → Statistics on the home page, or run open-artifacts statistics in their own terminal.'
+        ? personDecides('The anonymous statistics are', 'settings', 'use Settings → Statistics on the home page, or run open-artifacts statistics in their own terminal')
         : null);
     if (refusal) {
       req.resume();
@@ -3721,8 +3819,8 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
   /** The types of this computer (every root, shadowed ones too, and the projects it knows): how an entry stands is read against them. */
   private localTypes(): Array<{ id: string; uid: string | null; scope: TypeScope; version: string | null }> {
     return [
-      ...this.types.list(undefined, { includeShadowed: true }),
-      ...this.projectTypes().flatMap((p) => p.types.map((t) => ({ id: t.id, uid: t.uid ?? null, scope: t.scope, version: t.version }))),
+      ...this.types.list(undefined, { includeShadowed: true }).filter(isHere),
+      ...(currentHost()?.types?.local === false ? [] : this.projectTypes()).flatMap((p) => p.types.map((t) => ({ id: t.id, uid: t.uid ?? null, scope: t.scope, version: t.version }))),
     ];
   }
 
@@ -3754,7 +3852,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     }
     const refusal =
       this.originRefusal(req, name) ??
-      (write && this.agentDenied(req, 'marketplace-update') ? 'Adding, removing and reading a marketplace again are for the person to decide: they use Templates on the home page, or run open-artifacts marketplace in their own terminal.' : null);
+      (write && this.agentDenied(req, 'marketplace-update') ? personDecides('Adding, removing and reading a marketplace again are', 'marketplaces', 'use Templates on the home page, or run open-artifacts marketplace in their own terminal') : null);
     if (refusal) {
       req.resume();
       return sendJson(res, 403, { code: 'not_granted', message: refusal });
@@ -3974,6 +4072,8 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     record = { ...record, root: this.store.authorizedRoot(record) };
     const type = this.typeOf(record);
     if (!type) throw new OpenArtifactsError('type_missing', `The type ${record.type} is not installed.`);
+    // It stays in the library, its files as they are: only its page does not open here.
+    if (type.blocked) throw new OpenArtifactsError('unsupported', type.blocked.reason);
     const mismatch = typeMismatch(record, type);
     if (mismatch) throw mismatch;
     // A template has no page: an artifact made with it is an artifact of its base. A record that names one (a marker
@@ -4633,11 +4733,11 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     if (!req.headers['x-open-artifacts-agent']) return null;
     const S = SAMPLE_LIBRARY_ROUTES;
     if (name === S.grantsAnswer) return "Allowing a page to use a model is for the person to decide: they answer in the dialog of the artifact's page.";
-    if (name === S.grantsRevoke) return "Taking back or refusing a page's use of a model is for the person to decide: they change it in the AI models panel of the artifact's page, or in the home page's settings.";
+    if (name === S.grantsRevoke) return "Taking back or refusing a page's use of a model is for the person to decide: they change it in the AI models panel of the artifact's page" + (oursOnly(", or in the home page's settings") ?? '') + '.';
     if (name === S.grantsDevices) return "Allowing a page to use the camera, microphone or another device is for the person to decide: they answer in the dialog of the artifact's page.";
-    if (name === S.modelsTest) return "Testing a model source sends a request with its key: the person tests it in the model settings of the home page.";
-    if (name === S.modelsCatalog) return "Listing an app's models runs its command line: the person does it in the model settings of the home page.";
-    return 'Adding, changing and removing model sources, and their limits, are for the person to decide: they do it in the model settings of the home page.';
+    if (name === S.modelsTest) return `Testing a model source sends a request with its key. ${personStep('settings', 'test it', 'The person tests it in the model settings of the home page.')}`;
+    if (name === S.modelsCatalog) return `Listing an app's models runs its command line. ${personStep('settings', 'do it', 'The person does it in the model settings of the home page.')}`;
+    return personDecides('Adding, changing and removing model sources, and their limits, are', 'settings', 'do it in the model settings of the home page');
   }
 
   /** The person's model routes: `models.*`, `grants.*`, `usage.summary` (bodies in sample.ts). */
@@ -4777,10 +4877,10 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
       from ??
       (req.headers['x-open-artifacts-agent']
         ? name === M.mediaTest || name === M.mediaDescribe
-          ? 'Testing a media source runs it with its key: the person tests it in the model settings of the home page.'
+          ? `Testing a media source runs it with its key. ${personStep('settings', 'test it', 'The person tests it in the model settings of the home page.')}`
           : name === M.mediaArtifact
             ? "Choosing an artifact's media source, and allowing or refusing its page's media calls, are for the person to decide: they do it in the AI models panel of the artifact's page."
-            : 'Adding, changing and removing media sources, their limits, and whether a kind always comes from their source rather than your app\'s own tool, are for the person to decide: they do it in the model settings of the home page (or with open-artifacts media in their own terminal).'
+            : personDecides("Adding, changing and removing media sources, their limits, and whether a kind always comes from their source rather than your app's own tool, are", 'settings', 'do it in the model settings of the home page (or with open-artifacts media in their own terminal)')
         : null);
     if (refusal) {
       req.resume();
@@ -4851,10 +4951,10 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     if (reads.includes(name) !== get) throw new OpenArtifactsError('invalid_argument', `${name} is a ${get ? 'write (POST)' : 'read (GET)'}.`, { status: 405 });
     const setup: string[] = [S.sendSet, S.sendRemove, S.sendTest, S.sendSignIn, S.sendSignOut];
     if (setup.includes(name) && this.agentDenied(req, 'send-targets')) {
-      return refuse('Adding, changing, removing and testing send targets, and signing in to them, are for the person to do: in Settings → Send targets on the home page, or with open-artifacts send targets in their own terminal.');
+      return refuse(personDecides('Adding, changing, removing and testing send targets, and signing in to them, are', 'settings', 'do it in Settings → Send targets on the home page, or with open-artifacts send targets in their own terminal'));
     }
     if (!get && !setup.includes(name) && this.agentDenied(req, 'send')) {
-      return refuse('Sending an artifact to another service is for the person to do: from the Export page of its Share panel, or with open-artifacts send in their own terminal.');
+      return refuse(personDecides('Sending an artifact to another service is', 'sharing', 'send it from the Export page of its Share panel, or with open-artifacts send in their own terminal'));
     }
     if (name === S.sendSignIn && this.ownerRequests.has(req)) {
       return refuse('Sign in on the computer Open Artifacts runs on: the service sends the browser back to that computer’s own address.');
@@ -4983,7 +5083,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     const account: string[] = [W.signIn, W.signInWait, W.signInCancel, W.signOut];
     if (personOnly[name] && this.agentDenied(req, account.includes(name) ? 'share-login' : 'share-start')) {
       req.resume();
-      return sendJson(res, 403, { code: 'not_granted', message: `${personOnly[name]} is for the person to decide: they run open-artifacts share or open-artifacts account in their own terminal.` });
+      return sendJson(res, 403, { code: 'not_granted', message: personDecides(`${personOnly[name]} is`, 'sharing', 'run open-artifacts share or open-artifacts account in their own terminal') });
     }
     const body = get ? {} : await readJsonBody<Record<string, unknown>>(req);
     const id = (): unknown => (get ? url.searchParams.get('id') : (body.id ?? body.url));
@@ -5076,7 +5176,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     if (refusal) return { status: 403, code: 'not_granted', message: refusal };
     if (reads.includes(name) !== get) throw new OpenArtifactsError('invalid_argument', `${name} is a ${get ? 'write (POST)' : 'read (GET)'}.`, { status: 405 });
     if (personOnly[name] && this.agentDenied(req, name.startsWith('sites.') ? 'remote-add' : 'share-start')) {
-      return { status: 403, code: 'not_granted', message: `${personOnly[name]} is for the person to decide: they run open-artifacts site or open-artifacts share in their own terminal.` };
+      return { status: 403, code: 'not_granted', message: personDecides(`${personOnly[name]} is`, 'sharing', 'run open-artifacts site or open-artifacts share in their own terminal') };
     }
     return null;
   }
@@ -5103,7 +5203,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
       req.resume();
       return sendJson(res, 403, {
         code: 'not_granted',
-        message: 'Sharing a folder is for the person to decide: they run open-artifacts folder share in their own terminal, or use the folder\'s Share button in the library.',
+        message: personDecides('Sharing a folder is', 'sharing', "run open-artifacts folder share in their own terminal, or use the folder's Share button in the library"),
       });
     }
     const body = get ? {} : await readJsonBody<Record<string, unknown>>(req);
@@ -5275,7 +5375,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     if ((name === H.start || name === H.stop) && this.agentDenied(req, 'share-start')) {
       const site = this.shares.publishSite(body, name === H.stop);
       if (!site || this.agentDenied(req, name === H.stop ? 'unpublish' : 'publish', site)) {
-        throw new OpenArtifactsError('not_granted', 'Sharing this artifact is for the person to decide. Ask them to use the Share panel or delegate sharing in Settings.');
+        throw new OpenArtifactsError('not_granted', personDecides('Sharing this artifact is', 'sharing', 'use the Share panel, or delegate sharing in Settings'));
       }
     }
     if ((body.withType === true || body.data !== undefined) && this.agentDenied(req, body.withType === true ? 'type-publish' : 'data')) {
@@ -5605,7 +5705,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         // The settings view can only change this one value. It has no general config.set bridge.
         const request = name === R.setAgentAccess ? { key: 'agentAccess', value: body.value } : body;
         if (this.agentDenied(req, String(request.key).trim() === 'agentAccess' ? 'agent-access' : 'config-set')) {
-          return sendJson(res, 403, { code: 'not_granted', message: 'Changing this setting is for the person to decide: they run open-artifacts config set in their own terminal.' });
+          return sendJson(res, 403, { code: 'not_granted', message: personDecides('Changing this setting is', 'settings', 'run open-artifacts config set in their own terminal') });
         }
         const done = configSet(request as ConfigSetRequest);
         this.settings = loadSettings(this.preset);
@@ -5823,7 +5923,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         if (get) throw new OpenArtifactsError('invalid_argument', `${name} is a POST.`, { status: 405 });
         const refusal =
           this.originRefusal(req, name) ??
-          (this.agentDenied(req, 'artifact-unrestrict') ? "Lifting a page's restriction is for the person to decide, once they have read the page: they run open-artifacts unrestrict <id> in their own terminal, or use the page's own button." : null);
+          (this.agentDenied(req, 'artifact-unrestrict') ? `Lifting the restriction of an artifact made with someone else's template is for the person to decide, once they have read it: they use the button on its page${oursOnly(', or run open-artifacts unrestrict <id> in their own terminal') ?? ''}.` : null);
         if (refusal) {
           req.resume();
           return sendJson(res, 403, { code: 'not_granted', message: refusal });
@@ -6340,7 +6440,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         if (get) throw new OpenArtifactsError('invalid_argument', `${name} is a POST.`, { status: 405 });
         const refusal =
           this.originRefusal(req, name) ??
-          (req.headers['x-open-artifacts-agent'] ? "The start form's files are the person's to add: they add them on the form on the home page." : null);
+          (req.headers['x-open-artifacts-agent'] ? "The start form's files are the person's to add: they add them on the form." : null);
         if (refusal) {
           req.resume();
           return sendJson(res, 403, { code: 'not_granted', message: refusal });
@@ -6552,7 +6652,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         const already = record.remote?.name === remote;
         // `withType` (the CLI's --with-type): the artifact's own type goes to the site's catalog first.
         if (body.withType === true && this.agentDenied(req, 'type-publish')) {
-          throw new OpenArtifactsError('not_granted', 'Publishing a type to a site is for the person to decide: they run open-artifacts publish <id> --with-type in their own terminal.', { status: 403 });
+          throw new OpenArtifactsError('not_granted', personDecides('Publishing a type to a site is', 'sharing', 'run open-artifacts publish <id> --with-type in their own terminal'), { status: 403 });
         }
         const next = await this.link.publish(record, remote, { withType: body.withType === true });
         const confirmsData = next.type === DATA_TYPE && body.data === true && next.dataPublish !== true;
@@ -6663,7 +6763,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         const refusal = this.originRefusal(req, name);
         if (refusal) throw new OpenArtifactsError('not_granted', refusal);
         if (this.agentDenied(req, 'runtime-update')) {
-          throw new OpenArtifactsError('not_granted', 'Updating the Open Artifacts runtime is for the person to decide: use the home page or run `open-artifacts runtime update` in your own terminal.');
+          throw new OpenArtifactsError('not_granted', personDecides('Updating the Open Artifacts runtime is', 'settings', 'use the home page or run `open-artifacts runtime update` in their own terminal'));
         }
         const body = await readJsonBody<{ version?: string }>(req);
         return sendJson(res, 200, await this.runtime.call('runtime.update', body));
@@ -6673,7 +6773,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         const refusal = this.originRefusal(req, name);
         if (refusal) throw new OpenArtifactsError('not_granted', refusal);
         if (this.agentDenied(req, 'runtime-policy')) {
-          throw new OpenArtifactsError('not_granted', 'Changing the Open Artifacts runtime update policy is for the person to decide: use the home page or run `open-artifacts runtime policy` in your own terminal.');
+          throw new OpenArtifactsError('not_granted', personDecides('Changing the Open Artifacts runtime update policy is', 'settings', 'use the home page or run `open-artifacts runtime policy` in their own terminal'));
         }
         const body = await readJsonBody<{ policy?: unknown }>(req);
         return sendJson(res, 200, this.runtime.setPolicy(body.policy as never));
@@ -6683,7 +6783,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         const refusal = this.originRefusal(req, name);
         if (refusal) throw new OpenArtifactsError('not_granted', refusal);
         if (this.agentDenied(req, 'daemon-restart')) {
-          throw new OpenArtifactsError('not_granted', 'Restarting the Open Artifacts daemon is for the person to decide: use the home page or run `open-artifacts daemon restart` in your own terminal.');
+          throw new OpenArtifactsError('not_granted', personDecides('Restarting the Open Artifacts daemon is', 'settings', 'use the home page or run `open-artifacts daemon restart` in their own terminal'));
         }
         const plan = this.runtime.prepareSwitchNow();
         if (!plan.restarting) return sendJson(res, 200, { restarting: false, to: null });

@@ -5,6 +5,7 @@
  */
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { placeName, productName } from '../person-step.ts';
 
 /** How long a sign-in may take, from its address to its callback. */
 const SIGN_IN_MS = 10 * 60_000;
@@ -54,6 +55,8 @@ export class SendSignIns<T> {
   }
 }
 
+const htmlText = (text: string): string => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+
 /** What the callback page says. */
 export type SignInPage = 'done' | 'stale' | 'refused' | 'failed';
 
@@ -78,13 +81,17 @@ const WORDS: Record<'en' | 'zh', Record<SignInPage, [title: string, text: string
 /** A small page with no script and nothing from outside; it repeats nothing the address held. */
 export function signInPage(what: SignInPage, language: string | undefined): string {
   const lang = /^zh\b/i.test(language ?? '') ? 'zh' : 'en';
-  const [title, text] = WORDS[lang][what];
+  const [title, words] = WORDS[lang][what];
+  // In an app that carries Open Artifacts, its name and its place for this stand for ours.
+  const name = htmlText(productName());
+  const place = htmlText(placeName('settings', lang === 'zh' ? '“设置 → 发送目标”' : 'Settings → Send targets'));
+  const text = words.replace('Open Artifacts', () => name).replace(/“设置 → 发送目标”|Settings → Send targets/, () => place);
   return `<!doctype html>
 <html lang="${lang === 'zh' ? 'zh-CN' : 'en'}">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
 <meta name="referrer" content="no-referrer">
-<title>${title} · Open Artifacts</title>
+<title>${title} · ${name}</title>
 <style>
 :root { color-scheme: light dark; font: 16px/1.6 system-ui, sans-serif; }
 body { display: grid; min-height: 100vh; margin: 0; place-content: center; text-align: center; padding: 0 24px; }

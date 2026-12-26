@@ -50,6 +50,7 @@ import {
   type StatisticsNoticePlace,
   type StatisticsView,
 } from '@openartifactsai/protocol';
+import { sameSourceOnly } from './embedding-host.ts';
 import { withFileLock } from './file-lock.ts';
 import { files, readJson, writeJson } from './paths.ts';
 
@@ -380,10 +381,11 @@ export class Statistics {
 
   /**
    * The templates' install counts for their cards: asked for when the last asking is an hour old, and waited for
-   * {@link COUNTS_WAIT_MS} at most. An answer that comes later is announced (`changed`). Null: none, or statistics are off.
+   * {@link COUNTS_WAIT_MS} at most. An answer that comes later is announced (`changed`). Null: none, or statistics are off,
+   * or the app that carries Open Artifacts keeps marketplaces to their own source (the counts are the website's).
    */
   async installs(): Promise<Record<string, number> | null> {
-    if (!this.sending().on) return null;
+    if (!this.sending().on || sameSourceOnly()) return null;
     const kept = this.keptCounts();
     const age = kept ? this.now() - kept.askedAt : Infinity;
     if (!this.asking && !(age >= 0 && age < COUNTS_EVERY_MS)) this.asking = this.ask(kept?.installs ?? null).finally(() => (this.asking = null));

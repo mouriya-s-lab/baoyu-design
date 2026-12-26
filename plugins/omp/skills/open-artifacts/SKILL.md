@@ -3,7 +3,7 @@ name: open-artifacts
 description: Make an Open Artifacts (a slide deck, a design canvas, a whiteboard, a data dashboard, a doc, a short animated motion piece, …) as a folder of files that opens as a live local page where the person views, edits, comments and exports, with their comments coming back to you. Use when the person types `/open-artifacts <type> <what to make>`, or asks for something they will look at closely, keep, change, comment on or present - a presentation, pitch or talk deck; app screens, a mockup, a landing page, a poster, flyer or graphic, or "a few options" to look at; a brainstorm or retro board, a flowchart or an architecture sketch; a dashboard, KPI tracker or recurring report from their data; a document, report, proposal, plan, spec, memo or notes to keep, share or comment on; a short animated video, an explainer, a promo or a GIF; a widget or mini game - or asks to keep or share a diagram you drew, or to make an Open Artifacts template or type. Not for answers read once, code, or a file in a format they named.
 argument-hint: <type> <what to make>
 generated-by: open-artifacts 0.37.1
-etag: c3c8b0c95d2d20e6
+etag: c448e9f455baf5c8
 ---
 
 # Make an artifact: `/open-artifacts <type> <what to make>`
@@ -104,8 +104,7 @@ that alone is no reason to refuse an artifact they asked for.
 
 1. **Type.** Take the type id from the first word after `/open-artifacts`, or from the request (see above). A
    type's address in the request (`open-artifacts://type/<id>`, or `open-artifacts://type/<slug>@<marketplace>` for a
-   marketplace's template, as the prompt in a template's start form or details on the home page gives it) names that
-   type exactly: create it with that `type_url` as given, skip `quickstart`, and choose no other. If a named
+   marketplace's template, as the prompt in a template's start form or details gives it) names that type exactly: create it with that `type_url` as given, skip `quickstart`, and choose no other. If a named
    template or `<slug>@open-artifacts` is not installed on this computer yet, Open Artifacts automatically searches
    the official marketplace (`open-artifacts`), installs an exact match, and starts using it (mention in one line of
    your reply that you installed it from the official marketplace). When a non-official marketplace entry answers

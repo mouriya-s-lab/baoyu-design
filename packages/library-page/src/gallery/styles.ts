@@ -71,6 +71,7 @@ export const GALLERY_CSS = `
 .oa-gcard-from{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .oa-gcard-state{flex:none;color:var(--oa-set-success)}
 .oa-gcard-state[data-state=update]{color:var(--oa-page-accent)}
+.oa-gcard-state[data-state=blocked]{color:var(--oa-page-text-tertiary)}
 .oa-gcard-state[data-state=clash]{color:var(--oa-set-warning)}
 .oa-ginstalls{flex:none;color:var(--oa-page-text-tertiary);font-size:12px;font-weight:400;line-height:16px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .oa-gofficial{display:inline-flex;flex:none;align-items:center;gap:3px;padding:1px 7px 1px 5px;border-radius:999px;background:color-mix(in srgb,var(--oa-page-accent) 10%,transparent);color:var(--oa-page-accent);font-size:11px;font-weight:600;line-height:16px;white-space:nowrap}

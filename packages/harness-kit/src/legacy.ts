@@ -354,3 +354,20 @@ export function defaultHomeWorkspace(userHome: string = homedir()): string {
   if (lstatOrNull(join(userHome, 'OpenArtifacts'))) return DEFAULT_HOME_WORKSPACE;
   return isDirectory(join(userHome, 'OpenArtifact')) ? LEGACY_HOME_WORKSPACE : DEFAULT_HOME_WORKSPACE;
 }
+
+/**
+ * Whether `home` is the person's own Open Artifacts folder (`~/.agents/open-artifacts`, or its name before 0.23), which
+ * their agent apps share: an app that carries Open Artifacts as its own (`host.json`) is refused it.
+ */
+export function isSharedHome(home: string, userHome: string = homedir()): boolean {
+  // The path as the disk has it: where letter case does not count, another spelling is the same folder.
+  const real = (path: string): string => {
+    try {
+      return realpathSync.native(path);
+    } catch {
+      return resolve(path);
+    }
+  };
+  const at = real(expandUserHome(home, userHome));
+  return [DEFAULT_HOME, LEGACY_HOME].some((shared) => real(expandUserHome(shared, userHome)) === at);
+}

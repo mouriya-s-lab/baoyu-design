@@ -34,7 +34,7 @@
  * loopback listener `listen()` opens, behind the Bearer secret.
  */
 
-import { ARTIFACT_ID, ARTIFACT_INFO_MAX_LINKS, ARTIFACT_PICTURE_MAX_SCALE, ARTIFACT_PICTURE_MAX_SIDE, ARTIFACT_SEARCH_MAX_QUERY, DATA_REFRESH_ACTION, mayFindArtifacts, mediaMetadata, OpenArtifactsError, PREVIEW_ACTION, SHELL_PARAMS, shellComputer, shellPath, steadily, withCardPageReady, type ArtifactMatches, type ShellBoot, type TypeApiArtifactInfo } from '@openartifactsai/protocol';
+import { ARTIFACT_ID, ARTIFACT_INFO_MAX_LINKS, ARTIFACT_PICTURE_MAX_SCALE, ARTIFACT_PICTURE_MAX_SIDE, ARTIFACT_SEARCH_MAX_QUERY, DATA_REFRESH_ACTION, mayFindArtifacts, mediaMetadata, OpenArtifactsError, PREVIEW_ACTION, SHELL_PARAMS, shellComputer, restrictedEditorCsp, shellPath, steadily, withCardPageReady, type ArtifactMatches, type ShellBoot, type TypeApiArtifact, type TypeApiArtifactInfo } from '@openartifactsai/protocol';
 import { loopbackHostPort } from '@openartifactsai/protocol/local-names';
 import { MAX_TITLE_CHARS as MAX_FILM_TITLE } from '@openartifactsai/motion-core';
 import { dataPeerState, refreshDataSnapshot } from './data.ts';
@@ -87,7 +87,7 @@ import { agentView } from '@openartifactsai/server-sdk/comments';
 import { acceptWebSocket } from '@openartifactsai/server-sdk/ws';
 import { reportTouch } from './daemon.ts';
 import { downloadName, saveDownload } from './downloads.ts';
-import { HttpError, IMMUTABLE, asInertFile, isFramedNavigation, isHashedName, isLocalHost, mimeOf, readBody, readJson, send, sendBytes, sendError, sendFrameDenied, sendJson, sendUpload } from './http.ts';
+import { HttpError, IMMUTABLE, NO_PAGE_CSP, asInertFile, isFramedNavigation, isHashedName, isLocalHost, mimeOf, readBody, readJson, send, sendBytes, sendError, sendFrameDenied, sendJson, sendUpload } from './http.ts';
 import { ArtifactStore, MAX_BATCH_FILES, PROJECT_DIR, sha256, writeAtomic } from './store.ts';
 import { TYPES, contentDirOf, historyTracksOf, isTypeName, type TypeName } from './types.ts';
 import { motionUploadNext, motionUploadProblem } from './motion.ts';
@@ -515,11 +515,35 @@ const FRAME_SHARE_PATH = '_api/frame/share';
 /** Types whose public page address is this server's own Shell framing the editor (`/<type>/<token>/`). */
 const OWN_SHELL_TYPES: ReadonlySet<TypeName> = new Set(['docs', 'slides', 'design', 'sheets']);
 
+/** Types whose artifacts hold scripts that run in the editor's page: a design's artboards, a design system's previews. */
+const BOARD_TYPES: ReadonlySet<TypeName> = new Set(['design', 'design-system']);
+
+/**
+ * The files a design system's previews load from outside: React's, for a bundle that expects it as a global
+ * (`libraryUrl` of the editor's `PreviewFrame.tsx`).
+ */
+async function previewScripts(artifact: OpenArtifacts): Promise<string[]> {
+  try {
+    const { libraries } = normalizeSystemIndex(JSON.parse((await artifact.store.read('project/design-system.json')).bytes.toString()));
+    return libraries
+      .filter((library) => (library.name === 'react' || library.name === 'react-dom') && /^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(library.version))
+      .map((library) => `https://cdn.jsdelivr.net/npm/${library.name}@${library.version}/umd/${library.name}.production.min.js`);
+  } catch {
+    return [];
+  }
+}
+
 /** Where an editor's built files are served for every artifact: no token, so a browser keeps them. */
 const editorAssetsPath = (type: TypeName): string => `/_open-artifacts/editors/${type}/assets/`;
 
 /** The editor page with its built files (`./assets/…`) at {@link editorAssetsPath}. */
 const withStableAssets = (html: string, type: TypeName): string => html.replace(/(\s(?:src|href)=["'])\.\/assets\//g, (_, attribute: string) => attribute + editorAssetsPath(type));
+
+/**
+ * A built file is loaded by a page and never framed: its window would be one no policy holds (see `NO_PAGE_CSP`). Not a
+ * `sandbox`, which a worker's script goes by too.
+ */
+const NOT_FRAMED = { 'content-security-policy': "frame-ancestors 'none'" };
 
 /** Headers of a built file: kept for good when its name carries its hash, else asked for again each time. */
 const assetHeaders = (file: string): Record<string, string> => (isHashedName(file) ? { 'cache-control': IMMUTABLE } : {});
@@ -569,6 +593,30 @@ function pinReferrerPolicy(res: ServerResponse): (policy: string) => void {
   };
 }
 
+/**
+ * Holds every answer on `res` to `policy`, beside a Content-Security-Policy of the answer's own: a browser goes by both
+ * (two policies in one header, separated by a comma).
+ */
+function addPolicy(res: ServerResponse, policy: string): void {
+  const writeHead = res.writeHead.bind(res) as (status: number, ...rest: unknown[]) => ServerResponse;
+  const held = (status: number, ...rest: unknown[]): ServerResponse => {
+    const last = rest[rest.length - 1];
+    const given = last && typeof last === 'object' && !Array.isArray(last) ? (last as Record<string, unknown>) : null;
+    const own = given && Object.keys(given).find((name) => name.toLowerCase() === 'content-security-policy');
+    if (given && own) rest[rest.length - 1] = { ...given, [own]: `${String(given[own])}, ${policy}` };
+    else res.setHeader('content-security-policy', policy);
+    return writeHead(status, ...rest);
+  };
+  res.writeHead = held as ServerResponse['writeHead'];
+}
+
+/**
+ * No file of a restricted artifact is a service worker: it would answer for this server with pages of its own making,
+ * which carry no policy. A browser says so (`Service-Worker: script`) when it asks for one.
+ */
+function noServiceWorker(req: IncomingMessage): void {
+  if (req.headers['service-worker'] !== undefined) throw new HttpError(403, 'not_granted', 'A template somebody else wrote does not register a service worker.');
+}
 
 /** One open artifact. */
 class OpenArtifacts {
@@ -623,6 +671,13 @@ class OpenArtifacts {
    * `releaseView` in the daemon's `release-guard.ts`): every page is served as a share-link viewer's, so it cannot write.
    */
   readOnly = false;
+  /**
+   * Its first files came from a template the person did not write (`ArtifactRecord.restricted`, as the daemon says at
+   * each open): everything served of it is held to {@link restrictedEditorCsp}. Null: not restricted.
+   */
+  restricted: { network: string[] } | null = null;
+  /** The daemon answered what its record says, once at least. */
+  recordRead = false;
   /** The systems synced automatically while a page is open (artifact ids, or an older record's folder), as last read; null: not read yet. */
   follows: ReadonlySet<string> | null = null;
   /** Automatic sync: on a host, the wait for a system to stop changing; on this computer, the look at the systems every so often. */
@@ -1534,7 +1589,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
       artifact.ownerProxy = { editor: request.ownerOrigins.editor, shell, viewer: viewerAddress(request.viewer, shell) };
     } else if (shell) artifact.shells.set(shell, viewerAddress(request.viewer, shell) ?? artifact.shells.get(shell) ?? null);
     // Written by a newer type release: its pages are a viewer's (the daemon's word; a host's API has no such call).
-    if (!hosting) await refreshReadOnly(artifact);
+    if (!hosting) await refreshRecord(artifact);
     // Shared before (`.sharing.json`): back on the network, so the links handed out work again. Not hosted: the host
     // keeps its own links.
     if (!hosting && !forRename) await sharing.attach(artifact).catch((error: unknown) => log(`sharing ${id}: ${error instanceof Error ? error.message : String(error)}`));
@@ -1623,16 +1678,25 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
     });
   };
 
-  /** Asks the daemon whether the artifact is read-only here; a page already open with a writer's role reconnects. */
-  const refreshReadOnly = async (artifact: OpenArtifacts): Promise<void> => {
-    const api = daemon as { artifact?: (id: string) => Promise<{ read_only?: boolean }> } | null;
+  /**
+   * Asks the daemon what its record says of the artifact here: whether it is read-only (a page already open with a
+   * writer's role reconnects), and whether it is restricted.
+   */
+  const refreshRecord = async (artifact: OpenArtifacts): Promise<void> => {
+    const api = daemon as { artifact?: (id: string) => Promise<Pick<TypeApiArtifact, 'read_only' | 'restricted'>> } | null;
     if (!api?.artifact) return;
     const was = artifact.readOnly;
     try {
-      artifact.readOnly = (await api.artifact(artifact.id)).read_only === true;
+      const record = await api.artifact(artifact.id);
+      artifact.readOnly = record.read_only === true;
+      artifact.restricted = record.restricted && BOARD_TYPES.has(artifact.type) ? { network: record.restricted.network } : null;
+      artifact.recordRead = true;
     } catch (error) {
-      // Not the daemon's (opened by the CLI): nothing to say. Anything else: kept as it was.
-      if ((error as { code?: unknown })?.code !== 'not_found') log(`release ${artifact.id}: ${error instanceof Error ? error.message : String(error)}`);
+      // Not the daemon's (opened by the CLI): nothing to say. Anything else: kept as it was, and an artifact the daemon
+      // never said anything of yet is taken for a restricted one until it does.
+      if ((error as { code?: unknown })?.code === 'not_found') return;
+      if (!artifact.recordRead && BOARD_TYPES.has(artifact.type)) artifact.restricted = { network: [] };
+      log(`record ${artifact.id}: ${error instanceof Error ? error.message : String(error)}`);
       return;
     }
     if (artifact.readOnly && !was) for (const client of [...artifact.clients.values()]) if (client.viewer.role !== 'viewer') client.end();
@@ -1706,6 +1770,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
         }
         const copy = new OpenArtifacts(id, randomBytes(16).toString('hex'), type, dir, title);
         copy.frozen = { key, at, liveRoot: root, until, timer: null };
+        copy.restricted = byId.get(id)?.restricted ?? null;
         // Nothing of the copy goes anywhere: it records no history, and what waits in the folder is the artifact's.
         copy.drained = true;
         if (TYPES[type].store === 'db' || TYPES[type].comments) copy.db = makeDbHost(copy);
@@ -2537,7 +2602,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
   /** Give the camera a temporary read-only page, revoking its token even if Chrome times out. */
   const withSnapshotPage = async <T>(
     artifact: OpenArtifacts,
-    capture: (request: Pick<SnapshotRequest, 'url' | 'ready'>) => Promise<T>,
+    capture: (request: Pick<SnapshotRequest, 'url' | 'ready' | 'stay'>) => Promise<T>,
   ): Promise<T> => {
     const token = randomBytes(16).toString('hex');
     byToken.set(token, artifact);
@@ -2546,6 +2611,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
       const sheets = artifact.sheet?.agentRead({ kind: 'readSheets' }, artifact.sheet.revision).sheets;
       return await capture({
         url: new URL(`${artifact.type}/${token}/`, baseUrl).href,
+        ...(artifact.restricted && { stay: true }),
         ...(Array.isArray(sheets) && sheets.length > 0 && { ready: "document.querySelector('[role=gridcell]') !== null" }),
       });
     } catch (error) {
@@ -2579,8 +2645,8 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
     const { title, place, shot: { hash = '', ...shot } = {} } = byScreen ? {} : placeAt(places, page);
     const charts = artifact.type === 'data' && artifact.db ? await previewData(artifact.db, artifact.store) : [];
     try {
-      const { image, screens = 1 } = await withSnapshotPage(artifact, ({ url, ready }) =>
-        snapshotPreview({ url: url + hash, ready, width: 1100, height: 680, settleMs: 450, ...shot, ...(byScreen ? { screen: page } : {}) }, true));
+      const { image, screens = 1 } = await withSnapshotPage(artifact, ({ url, ready, stay }) =>
+        snapshotPreview({ url: url + hash, ready, stay, width: 1100, height: 680, settleMs: 450, ...shot, ...(byScreen ? { screen: page } : {}) }, true));
       const count = byScreen ? screens : places.length;
       return { image, ...(charts.length ? { charts } : {}), ...(count > 1 ? { page, count, ...(title ? { title } : {}), ...(place ? { place } : {}) } : {}) };
     } catch (error) {
@@ -3027,6 +3093,10 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
     // A copy as a version left it has no uploads of its own: they are the artifact's, whatever the version.
     const blob = (await artifact.store.findBlob(id)) ?? (artifact.frozen ? await new ArtifactStore(artifact.frozen.liveRoot).findBlob(id) : null);
     if (blob) {
+      if (artifact.restricted) {
+        noServiceWorker(req);
+        addPolicy(res, restrictedEditorCsp(artifact.restricted.network));
+      }
       await sendUpload(req, res, blob.file, { 'content-type': blob.contentType, 'cache-control': 'public, max-age=31536000, immutable', ...(artifact.type === 'docs' ? uploadHeaders : asInertFile)(blob.contentType) });
       return true;
     }
@@ -3159,11 +3229,11 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
 
     if (url.pathname.startsWith('/_open-artifacts/shell/assets/')) {
       const file = segments.slice(3).join('/');
-      return serveFile(res, inside(resolve(options.assetsDir, 'shell/assets'), file), assetHeaders(file));
+      return serveFile(res, inside(resolve(options.assetsDir, 'shell/assets'), file), { ...assetHeaders(file), ...NOT_FRAMED });
     }
     // The icon the Shell's page declares for a phone's home screen.
     if (url.pathname.startsWith('/_open-artifacts/shell/pwa/')) {
-      return serveFile(res, inside(resolve(options.assetsDir, 'shell/pwa'), segments.slice(3).join('/')));
+      return serveFile(res, inside(resolve(options.assetsDir, 'shell/pwa'), segments.slice(3).join('/')), NOT_FRAMED);
     }
     // An editor's built files: public code, the same for every artifact (its page links them here, `withStableAssets`).
     if (segments[0] === '_open-artifacts' && segments[1] === 'editors' && segments[3] === 'assets') {
@@ -3171,9 +3241,12 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
       if (!isTypeName(type) || !hosted.has(type)) throw new HttpError(404, 'not_found', 'Not found.');
       if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'invalid', 'GET required.');
       const file = segments.slice(4).join('/');
-      return serveFile(res, inside(resolve(editorDir(type), 'assets'), file), assetHeaders(file));
+      return serveFile(res, inside(resolve(editorDir(type), 'assets'), file), { ...assetHeaders(file), ...NOT_FRAMED });
     }
-    if (segments[0] === '__open-artifacts') return handleOpenArtifacts(segments.slice(1).join('/'), req, res);
+    if (segments[0] === '__open-artifacts') {
+      addPolicy(res, NO_PAGE_CSP);
+      return handleOpenArtifacts(segments.slice(1).join('/'), req, res);
+    }
 
     // A share link: the name form, then the guest's cookie (`sharing.ts`).
     if (segments[0] === 's' && segments.length === 2) {
@@ -3200,7 +3273,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
     }
 
     if (url.pathname === '/' || url.pathname === '/favicon.ico') {
-      return send(res, url.pathname === '/' ? 200 : 404, 'Open Artifacts type server\n', 'text/plain; charset=utf-8');
+      return send(res, url.pathname === '/' ? 200 : 404, 'Open Artifacts type server\n', 'text/plain; charset=utf-8', { 'content-security-policy': NO_PAGE_CSP });
     }
 
     const [type, token, ...rest] = segments;
@@ -3235,6 +3308,10 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
       who = holder;
     }
     hold(artifact, res);
+    if (artifact.restricted) {
+      noServiceWorker(req);
+      addPolicy(res, restrictedEditorCsp(artifact.restricted.network, pageDocument && artifact.type === 'design-system' ? await previewScripts(artifact) : []));
+    }
     /**
      * Who may frame what this answers: a hosted snapshot page stands on its own (`'none'`) and frames only its own
      * files (`'self'`); a chat card's page is framed by the agent's app, whose address (an app's own scheme, a nested

@@ -11,6 +11,7 @@ import {
   LIBRARY_ROUTES,
   OFFICIAL_MARKETPLACE,
   OPEN_ARTIFACTS_REPO_URL,
+  TEMPLATE_CONTENT_NOTICE,
   THIRD_PARTY_NOTICE,
   type ArtifactView,
   type DaemonState,
@@ -236,7 +237,7 @@ describe('making an artifact with a template', () => {
     assert.equal(rec.template.version, '1.0.0');
     assert.equal(rec.template.source, 'local');
     assert.match(rec.template.uid, /^[0-9a-f-]{36}$/);
-    assert.equal(rec.restricted, undefined, 'only a page is restricted');
+    assert.equal(rec.restricted, undefined, 'a deck brings no script of the template’s');
     const root = String(made.root);
     assert.deepEqual(marker(root).template, rec.template, '.artifact.json records it too');
     assert.equal(marker(root).type, 'slides');
@@ -324,6 +325,19 @@ describe('making an artifact with a template', () => {
     const read = await post('tools.call', { name: 'ArtifactComments', arguments: { action: 'read', url: made.url }, caller }, token());
     assert.equal(read.status, 200, JSON.stringify(read.body));
     assert.match(String(read.body.template_note), /^Made with the template Kit docs-kit \(docs-kit\): .*template_instructions/);
+  });
+
+  test("someone else's design template: its boards' scripts restricted to its network, and said so", async () => {
+    writeTemplate(join(installedRoot, 'board-kit'), { id: 'board-kit', base: ['design', 'slides'], starter: { 'design/project/Main.dc.html': '<x-dc></x-dc>', 'slides/project/deck.json': '{}' }, manifest: { openArtifacts: { network: ['https://cdn.example.com'], capabilities: { db: {} } } } });
+    const make = (base: string) => tool({ action: 'publish', type_url: 'open-artifacts://type/board-kit', base, title: base, open: 'never' });
+    const board = await make('design');
+    const rec = record(artifactIdOf(String(board.url))!);
+    assert.deepEqual([rec.type, rec.restricted], ['design', { by: 'template', network: ['https://cdn.example.com'], capabilities: [] }]);
+    assert.ok((board.notes as string[]).some((n) => /scripts in its artboards run restricted: they reach only its own origin and Google Fonts, https:\/\/cdn\.example\.com/.test(n)), JSON.stringify(board.notes));
+    assert.equal((await tool({ action: 'read', url: board.url })).third_party_notice, TEMPLATE_CONTENT_NOTICE);
+    const shell = await fetch(`${daemon.origin}/a/${rec.id}`);
+    assert.match(shell.headers.get('content-security-policy') ?? '', /^frame-src http:\/\/design\.type\.localhost:\d+$/, 'the editor’s frame goes nowhere else');
+    assert.equal(record(artifactIdOf(String((await make('slides')).url))!).restricted, undefined, 'a deck brings no script');
   });
 
   test("someone else's page template: restricted to its network and capabilities, its notice and the rule on its instructions", async () => {
@@ -676,7 +690,7 @@ describe('the command line', () => {
     const id = artifactIdOf(String(page.url))!;
     const refused = await run(['unrestrict', id], { CLAUDECODE: '1' });
     assert.notEqual(refused.code, 0);
-    assert.match(refused.err, /Lifting the restriction of a page made with someone else's template is the person's decision/);
+    assert.match(refused.err, /Lifting the restriction of an artifact made with someone else's template is the person's decision/);
     assert.ok(record(id).restricted, 'still restricted');
     const done = await run(['unrestrict', id]);
     assert.equal(done.code, 0, done.err);

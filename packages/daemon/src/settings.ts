@@ -23,6 +23,7 @@ import {
   type SiteSettings,
 } from '@openartifactsai/protocol';
 import { defaultHomeWorkspace } from '@openartifactsai/harness-kit/legacy';
+import { withHost } from './embedding-host.ts';
 import { expandHome, files, readJson, writeJson } from './paths.ts';
 import type { CloudPreset } from './preset.ts';
 import { projectMatcher, projectOf, projectPath, type ProjectInfo } from './project.ts';
@@ -35,6 +36,7 @@ import { projectMatcher, projectOf, projectPath, type ProjectInfo } from './proj
  * the file does not set it, so a test never writes into the real one; without either, `~/OpenArtifacts` (or the old
  * `~/OpenArtifact` when only that one exists). `preset` (the environment's and `preset.json`'s cloud presets, `preset.ts`) fills
  * `cloud.publish` when the file does not set it: what the person saved wins (`sharing.autoShare` over both, `sharingOf`).
+ * In the home of an app that carries Open Artifacts, what that app offers is applied last (`embedding-host.ts`).
  */
 export function loadSettings(preset: Pick<CloudPreset, 'publish'> = {}): OpenArtifactsSettings {
   const saved = readJson<Partial<OpenArtifactsSettings> | null>(files.settings(), {}) ?? {};
@@ -86,7 +88,7 @@ export function loadSettings(preset: Pick<CloudPreset, 'publish'> = {}): OpenArt
   if (typeof savedOrca.wakeLine === 'string') orca.wakeLine = savedOrca.wakeLine;
   if (Object.keys(orca).length) merged.orca = orca;
   else delete merged.orca;
-  return merged;
+  return withHost(merged, saved);
 }
 
 /** `statistics` as saved: unset stays unset; written by hand, only `true` (or "on") is on, so a slip never turns it on. */

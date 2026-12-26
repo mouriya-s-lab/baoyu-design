@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "name": "my-app",
+  "title": "My App templates",
+  "description": "The templates My App ships with.",
+  "entries": [
+    { "source": "./types/meeting-brief" },
+    { "source": "./types/status-report" },
+    { "source": "./types/sprint-review" },
+    { "source": "./types/landing-page" }
+  ]
+}

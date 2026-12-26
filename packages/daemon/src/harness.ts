@@ -52,6 +52,7 @@ import {
   type HarnessInfo,
   type HarnessesResponse,
   type HelloParams,
+  type InstallRequest,
   type HelloResult,
   type InboxMessage,
   type OwnerStatus,
@@ -72,7 +73,9 @@ import {
   type WakeDeliverStatus,
   type WakePayload,
 } from '@openartifactsai/protocol';
+import { currentHost } from './embedding-host.ts';
 import type { Inbox } from './inbox.ts';
+import type { InstallRequests } from './install-requests.ts';
 import { files, readJson, samePath, writeJson } from './paths.ts';
 import { nudgeableSession } from './nudge.ts';
 import { automaticOpening } from './orca-open.ts';
@@ -543,6 +546,8 @@ export interface HarnessHubOptions {
   /** A turn of a session ended (it ran, and says it no longer does): what it took of the pages' requests is done. */
   turnEnded?: (session: SessionRef) => void;
   /** The runtime registry and updates (`runtime.ts`): `hello`'s `runtime`, and `runtime.status` / `runtime.update`. */
+  /** Templates the person decides about, asked by the app of this home (`install-requests.ts`). */
+  installs?: Pick<InstallRequests, 'list' | 'answer' | 'resend'>;
   runtime?: { hello(harness: string, params: Pick<HelloParams, 'protocols' | 'runtime'>): void; call(method: string, raw: Record<string, unknown>): Promise<unknown> };
 }
 
@@ -1390,6 +1395,20 @@ export class HarnessHub extends EventEmitter<{ changed: []; info: [] }> {
     }
   }
 
+  /** Whether `conn` is the app of this home and asks the person about templates (`caps.installs`). */
+  private installTaker(conn: AdapterConnection): boolean {
+    return conn.authed && !conn.polling && conn.caps.installs === true && conn.harness === currentHost()?.harness;
+  }
+
+  /** Hands a request to the app's adapters (`install.request`); false when none is connected. */
+  askInstall(request: InstallRequest): boolean {
+    const takers = [...this.connections].filter((c) => this.installTaker(c));
+    for (const conn of takers) {
+      void conn.call('install.request', request, { timeoutMs: 10_000 }).catch((error: unknown) => this.options.log(`install.request on ${conn.harness}: ${(error as Error)?.message ?? error}`));
+    }
+    return takers.length > 0;
+  }
+
   /** Sends an event to every subscribed adapter. */
   broadcast(event: HarnessEvent): void {
     for (const conn of this.connections) if (conn.authed && conn.subscribed) conn.notify('event', event);
@@ -1423,6 +1442,8 @@ export class HarnessHub extends EventEmitter<{ changed: []; info: [] }> {
         this.options.log(`runtime: recording ${params.harness}'s runtime failed: ${(error as Error)?.message ?? error}`);
       }
       this.emit('changed');
+      // Once the adapter has its answer: what the person has not answered yet goes to it again.
+      if (this.installTaker(conn)) setImmediate(() => this.options.installs?.resend());
       const hello: HelloResult = { protocol, daemon: this.options.version, connection: conn.id, features: [...HARNESS_FEATURES] };
       return hello;
     }
@@ -1544,6 +1565,14 @@ export class HarnessHub extends EventEmitter<{ changed: []; info: [] }> {
       case 'runtime.update':
         if (!this.options.runtime) throw new OpenArtifactsError('method_not_found', `Unknown method ${method}.`);
         return this.options.runtime.call(method, raw);
+      case 'install.requests':
+      case 'install.answer': {
+        // The person's word, so only from the app whose home this is, and never through an agent's tools.
+        if (!this.options.installs || !this.installTaker(conn)) throw new OpenArtifactsError('not_granted', `${method} is for the app that carries Open Artifacts in this home.`, { status: 403 });
+        if (method === 'install.requests') return { requests: this.options.installs.list() };
+        const { id, answer } = raw as unknown as AdapterToDaemon['install.answer']['params'];
+        return this.options.installs.answer(String(id ?? ''), answer);
+      }
       default:
         throw new OpenArtifactsError('method_not_found', `Unknown method ${method}.`);
     }

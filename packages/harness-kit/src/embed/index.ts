@@ -465,6 +465,14 @@ export interface LibraryArtifact {
 export interface EmbedLibraryOptions {
   /** The home page's address (the daemon's origin); set as the iframe's `src` when it differs. */
   url?: string;
+  /**
+   * `templates`: only the Templates view (browse, details, install, the start form, marketplaces), without the home
+   * page's title, tabs and library. Left out: the whole home page. A runtime too old to know it shows the home
+   * page at its Templates view.
+   */
+  view?: 'templates';
+  /** With `view: 'templates'`: open on this template's details, `<slug>@<marketplace>`. */
+  template?: string;
   /** The harness the host belongs to: the page lists only artifacts of its sessions. */
   harness?: string;
   /** Only artifacts of sessions working in this folder (or under it). */
@@ -494,14 +502,27 @@ export interface EmbeddedLibrary {
   destroy(): void;
 }
 
+/** The home page's address for the Templates view alone. An address that does not parse is left for the caller's check. */
+function templatesAddress(home: string, template?: string): string {
+  try {
+    const url = new URL(home);
+    url.searchParams.set('view', 'templates');
+    url.hash = template ? `templates/${encodeURIComponent(template)}` : 'templates';
+    return url.href;
+  } catch {
+    return home;
+  }
+}
+
 const text = (value: unknown, max: number): string => (typeof value === 'string' ? value.slice(0, max) : '');
 
 /** Shows the library's home page in an `<iframe>`, listing the host's own artifacts, and turns its messages into callbacks. */
 export function embedLibrary(iframe: EmbedFrame, options: EmbedLibraryOptions = {}): EmbeddedLibrary {
   const win = options.window ?? defaultWindow();
   if (!win) throw new Error('embedLibrary: no window to listen on.');
-  if (options.url && iframe.src !== options.url) iframe.src = options.url;
-  const origin = originOf(options.url ?? iframe.src);
+  const address = options.view === 'templates' ? templatesAddress(options.url ?? iframe.src, options.template) : options.url;
+  if (address && iframe.src !== address) iframe.src = address;
+  const origin = originOf(address ?? iframe.src);
   if (!origin) throw new Error('embedLibrary: the home page address (options.url or the iframe src) is not an http(s) address.');
   let theme = options.theme;
   let helloed = false;

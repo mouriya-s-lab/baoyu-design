@@ -165,7 +165,7 @@ open-artifacts marketplace list [--json] | update [<name>] | remove <name>   the
 open-artifacts marketplace build [<folder>] [--check]   write marketplace.lock.json beside its marketplace.json (each
                                                      folder entry checked for sharing first); --check: exit 1 when the
                                                      lock there is out of date
-open-artifacts unrestrict <artifact id>              lift the restriction of a page made with a template you did not
+open-artifacts unrestrict <artifact id>              lift the restriction of an artifact made with a template you did not
                                                      write, after review (agents need full access)
 open-artifacts import <artifact.zip | link> [--folder <dir>]   an artifact's archive (its Download zip) as an
                                                      artifact here, its type (the same uid) here too; or a Motion
@@ -1689,7 +1689,7 @@ async function ownerAccess(action = 'status'): Promise<void> {
         argv.splice(argv.indexOf('--stdio'), argv.includes('--stdio') ? 1 : 0);
         const name = flag('harness');
         if (!name) die('harness --stdio --harness <name>');
-        return runStdioBridge({ harness: name, input: process.stdin, output: process.stdout, log: (line) => void writeErr(`${line}\n`) }).then(() => process.exit(0));
+        return runStdioBridge({ harness: name, input: process.stdin, output: process.stdout, log: (line) => void writeErr(`${line}\n`), ...(AGENT ? { installs: false } : {}) }).then(() => process.exit(0));
       }
       return harnessCommand(sub);
     case 'runtime':
@@ -1769,11 +1769,11 @@ async function ownerAccess(action = 'status'): Promise<void> {
       return out(`Unpublished ${answer.url}; it opens at ${answer.view_url} again.`);
     }
     case 'unrestrict': {
-      // A page made with a template the person did not write runs restricted until they lift it, having read it.
+      // An artifact made with a template the person did not write runs restricted until they lift it, having read it.
       if (!sub) die('unrestrict <artifact id>');
       personOnly('artifact-unrestrict', `open-artifacts unrestrict ${sub}`);
       const answer = await daemonCall<{ url: string; changed: boolean }>(LIBRARY_ROUTES.unrestrict, { id: sub });
-      return out(answer.changed ? `Lifted the restriction of ${answer.url}: its page now runs as your own pages do.` : `${answer.url} is not restricted.`);
+      return out(answer.changed ? `Lifted the restriction of ${answer.url}: it now runs as the ones you made do.` : `${answer.url} is not restricted.`);
     }
     case '--version':
     case '-v':

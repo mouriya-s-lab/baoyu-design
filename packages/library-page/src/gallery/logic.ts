@@ -125,6 +125,7 @@ export function marketplaceViewOf(value: unknown): MarketplaceView | null {
     entries: typeof v.entries === 'number' && Number.isFinite(v.entries) ? v.entries : null,
     error,
     code: error ? ((CODES as readonly unknown[]).includes(v.code) ? (v.code as MarketplaceErrorCode) : 'error') : null,
+    ...(v.fixed === true ? { fixed: true as const } : {}),
   };
 }
 
@@ -133,6 +134,12 @@ export function marketplacesOf(value: unknown): MarketplaceView[] {
   const list = record(value)?.marketplaces;
   return (Array.isArray(list) ? list : []).map(marketplaceViewOf).filter((m): m is MarketplaceView => m !== null);
 }
+
+/** Whether the person may add marketplaces here (`mayAdd: false` from an app that carries Open Artifacts: no). */
+export const mayAddMarkets = (value: unknown): boolean => record(value)?.mayAdd !== false;
+
+/** Whether the person's own templates have a place here (`mayMake: false` from such an app: no). */
+export const mayMakeTemplates = (value: unknown): boolean => record(value)?.mayMake !== false;
 
 const localOf = (value: unknown): GalleryEntry['local'] => {
   const v = record(value);
@@ -256,6 +263,7 @@ export function galleryEntryOf(value: unknown): GalleryEntry | null {
     standing: (SITE_TYPE_STANDINGS as readonly unknown[]).includes(v.standing) ? (v.standing as SiteTypeStanding) : 'new',
     local: localOf(v.local),
     installs: typeof v.installs === 'number' && Number.isSafeInteger(v.installs) && v.installs >= 0 ? v.installs : null,
+    ...(str(v.blocked) && v.blocked ? { blocked: plainText(v.blocked, GALLERY_TEXT_LIMITS.note) } : {}),
   };
 }
 
@@ -397,6 +405,8 @@ export interface GalleryCard {
   files: { count: number; bytes: number } | null;
   /** How often it was installed ({@link GalleryEntry.installs}): an official template's, when it is known; else null. */
   installs: number | null;
+  /** Why the app that carries Open Artifacts here does not offer it; absent when it does. */
+  blocked?: string;
   entry?: GalleryEntry;
   site?: TypesSiteType;
   type?: TypeView;
@@ -445,6 +455,7 @@ export function entryCard(entry: GalleryEntry, market?: Pick<MarketplaceView, 'o
     templates: entry.templates,
     files: entry.files,
     installs: market?.official === true ? entry.installs : null,
+    ...(entry.blocked ? { blocked: entry.blocked } : {}),
     entry,
   };
 }
@@ -509,6 +520,7 @@ export function localCard(type: TypeView, lang = 'en'): GalleryCard {
     ...startFieldsOf(type),
     files: null,
     installs: null,
+    ...(type.blocked ? { blocked: plainText(type.blocked, GALLERY_TEXT_LIMITS.note) } : {}),
     type,
   };
 }
@@ -635,7 +647,8 @@ export function categoryName(id: string, lang: string): string {
  * - `install-as`: its id is another type's here: installed under another id;
  * - `none`: installed, or published from this computer.
  */
-export function cardOffer(card: Pick<GalleryCard, 'standing' | 'local' | 'source' | 'id' | 'site'>): 'install' | 'update' | 'reinstall' | 'install-as' | 'none' {
+export function cardOffer(card: Pick<GalleryCard, 'standing' | 'local' | 'source' | 'id' | 'site' | 'blocked'>): 'install' | 'update' | 'reinstall' | 'install-as' | 'none' {
+  if (card.blocked) return 'none';
   switch (card.standing) {
     case 'new':
       return 'install';
@@ -701,13 +714,14 @@ export interface TemplateCardView {
   from: string | null;
   /**
    * How it stands here, when the card says so: installed, an update waiting, its id another type's here, published from
-   * this computer; null when it is not installed (the card says nothing then).
+   * this computer, not offered by the app that carries Open Artifacts (`blocked`); null when it is not installed (the
+   * card says nothing then).
    */
-  state: 'installed' | 'update' | 'clash' | 'published-here' | null;
+  state: 'blocked' | 'installed' | 'update' | 'clash' | 'published-here' | null;
 }
 
 /** A card's {@link TemplateCardView}; `marketTitle` names a marketplace by its title (as last read), when it has one. */
-export function templateCardView(card: Pick<GalleryCard, 'source' | 'base' | 'standing' | 'local'>, marketTitle?: (name: string) => string | null | undefined): TemplateCardView {
+export function templateCardView(card: Pick<GalleryCard, 'source' | 'base' | 'standing' | 'local' | 'blocked'>, marketTitle?: (name: string) => string | null | undefined): TemplateCardView {
   const official = card.source.kind === 'marketplace' && card.source.official;
   const from =
     card.source.kind === 'marketplace'
@@ -717,8 +731,9 @@ export function templateCardView(card: Pick<GalleryCard, 'source' | 'base' | 'st
       : card.source.kind === 'site'
         ? card.source.remote
         : null;
-  const state =
-    card.standing === 'update' || card.standing === 'clash' || card.standing === 'published-here' ? card.standing : isInstalledCard(card) ? 'installed' : null;
+  const state = card.blocked
+    ? 'blocked'
+    : card.standing === 'update' || card.standing === 'clash' || card.standing === 'published-here' ? card.standing : isInstalledCard(card) ? 'installed' : null;
   return { official, base: card.base, from, state };
 }
 
@@ -729,7 +744,8 @@ export function templateCardView(card: Pick<GalleryCard, 'source' | 'base' | 'st
  * - `install-start`: an entry of the official marketplace not installed yet: one dialog that installs it and starts;
  * - `confirm`: a third party's (another marketplace's entry, a connected site's type) not installed yet: what it would
  *   install, read from its files, for the person to confirm first;
- * - `details`: its id is another type's here: its details, where it installs under another id.
+ * - `details`: its id is another type's here: its details, where it installs under another id; or the app that carries
+ *   Open Artifacts here does not offer it: its details, which say so.
  */
 export type TemplateFlow = 'begin' | 'install-start' | 'confirm' | 'details';
 
@@ -745,8 +761,8 @@ export function cardAt<T extends Pick<GalleryCard, 'key' | 'local' | 'standing'>
 }
 
 /** {@link TemplateFlow} of a card. */
-export function templateFlow(card: Pick<GalleryCard, 'standing' | 'local' | 'source' | 'entry' | 'site'>): TemplateFlow {
-  if (card.standing === 'clash') return 'details';
+export function templateFlow(card: Pick<GalleryCard, 'standing' | 'local' | 'source' | 'entry' | 'site' | 'blocked'>): TemplateFlow {
+  if (card.blocked || card.standing === 'clash') return 'details';
   if (isInstalledCard(card)) return 'begin';
   if (card.entry && card.source.kind === 'marketplace' && card.source.official) return 'install-start';
   if (card.entry || card.site) return 'confirm';
@@ -758,7 +774,7 @@ export function templateFlow(card: Pick<GalleryCard, 'standing' | 'local' | 'sou
  * details: a page that cannot start one, an id that is another type's here, and an installed type with nothing to ask,
  * which Use would make an artifact of at once: that takes a button that says so.
  */
-export function cardStarts(card: Pick<GalleryCard, 'standing' | 'local' | 'source' | 'entry' | 'site' | 'inputs' | 'templates'>, tile: Pick<TypeTile, 'inputs' | 'templates'> | undefined, canCreate: boolean): boolean {
+export function cardStarts(card: Pick<GalleryCard, 'standing' | 'local' | 'source' | 'entry' | 'site' | 'inputs' | 'templates' | 'blocked'>, tile: Pick<TypeTile, 'inputs' | 'templates'> | undefined, canCreate: boolean): boolean {
   if (!canCreate) return false;
   const flow = templateFlow(card);
   return flow === 'begin' ? needsStartForm(tile ?? card) : flow !== 'details';

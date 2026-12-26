@@ -109,6 +109,7 @@ daemon 写文件时先用随机名、独占创建（`wx`）写临时文件，所
   没有沙盒时，两种页面都能通过 `window.open`、`_blank` 链接和 `top.location` 出去，静态页面还能把自己的框架导航
   或 refresh 到别的源。仍然留着的：单独在标签页里打开页面地址时有这条策略但没有沙盒，所以在那里它能导航自己的
   标签页；页面也能把文字送到 Agent 面前（[限制](limits.zh-CN.md#安全)）。
+- **用别人的模板做的作品**带着那个模板的文件。网页类作品按上面受限的页面运行。design 的画板和 design system 的预览，脚本运行在编辑器自己的源里，所以整个编辑器都带着策略（`restrictedEditorCsp`）：只能访问自己的源、模板的 `openArtifacts.network` 和 Google Fonts，在 sandbox 里运行，不能弹窗，也不能让上层页面跳转。由用户解除（`open-artifacts unrestrict <id>`）。它也不能注册 service worker，服务器上的其他地址都不能当作页面嵌进来用。这个限制只在这台电脑上：发布到站点的 design，按站点自己的规则提供。局域网里的访客直接打开 design system 的地址时，有策略，没有 Shell 的 sandbox。
 - **链接和名字。** 类型文件夹或作品文件夹里指向文件夹外面的链接，既不会被提供（daemon 的静态页面、frame-host 的
   `artifact-type/`），也不能借它写入或读取（页面的发布、数据库、上传和评论）：最近一层已存在的父目录的真实路径
   必须在文件夹里面。保留的名字（`index.html`、`SKILL.md`、`artifact-type/`、`comments.json`、`db/`、`history/`、

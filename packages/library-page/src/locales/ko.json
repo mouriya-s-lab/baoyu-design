@@ -351,7 +351,7 @@
   "restricted.lift": "제한 해제…",
   "restricted.confirmTitle": "{title}의 제한을 해제할까요?",
   "restricted.from": "다른 사람의 {name} 템플릿으로 만든 아티팩트입니다.",
-  "restricted.confirmBody": "해제하면 이 페이지는 직접 만든 페이지처럼 실행되어, 모든 사이트에 접속하고 페이지에 허용되는 모든 기능을 사용할 수 있습니다. 템플릿을 신뢰할 때만 해제해 주세요.",
+  "restricted.confirmBody": "해제하면 직접 만든 아티팩트처럼 실행되어, 그 안의 스크립트가 모든 사이트에 접속하고 내 아티팩트에 허용되는 모든 기능을 사용할 수 있습니다. 템플릿을 신뢰할 때만 해제해 주세요.",
   "restricted.confirm": "제한 해제",
   "restricted.lifted": "{title}의 제한을 해제했습니다.",
   "saveTemplate.entry": "템플릿으로 저장…",

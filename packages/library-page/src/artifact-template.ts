@@ -44,13 +44,17 @@ export function templateBaseChoices(artifact: Pick<PageArtifact, 'type'>): strin
 /** The command that checks a template before it is shared: the next step after it is made. */
 export const templateCheckCommand = (id: string): string => `open-artifacts types check ${id} --for-share`;
 
-/** The sites a restricted artifact's page may reach besides its own files, as the card lists them (their hosts). */
-export function restrictionSites(restricted: NonNullable<PageArtifact['restricted']>): string[] {
-  return restricted.network.map((site) => {
+/**
+ * The sites a restricted artifact may reach besides its own files, as the card lists them (their hosts). The editor of a
+ * design or a design system also reads Google Fonts (`restrictedEditorCsp`).
+ */
+export function restrictionSites(restricted: NonNullable<PageArtifact['restricted']>, type: string): string[] {
+  const hosts = restricted.network.map((site) => {
     try {
       return new URL(site).host || site;
     } catch {
       return site;
     }
   });
+  return type === 'page' ? hosts : ['Google Fonts', ...hosts];
 }

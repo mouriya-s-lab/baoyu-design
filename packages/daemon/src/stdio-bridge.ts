@@ -63,6 +63,11 @@ export interface StdioBridgeOptions {
   log: (line: string) => void;
   /** Passed on to the daemon connection (tests: a home, a bin). */
   daemon?: EnsureDaemonOptions;
+  /**
+   * False: this bridge does not take install requests, whatever the host declares. The command says so when it runs in
+   * an agent's own session: the answer is the person's, and an agent must not give it for them.
+   */
+  installs?: boolean;
   /** Reconnect delays (tests). */
   reconnect?: { minMs?: number; maxMs?: number };
 }
@@ -77,7 +82,7 @@ interface Incoming {
   error?: { code?: number; message?: string; data?: { code?: string; message?: string; fix?: string } };
 }
 
-const DAEMON_CALLS = ['wake.deliver', 'host.open', 'shell.event', 'sample.create', 'mcp.listTools', 'mcp.callTool', 'session.start', 'session.models', 'media.create'] as const satisfies ReadonlyArray<keyof DaemonToAdapter>;
+const DAEMON_CALLS = ['wake.deliver', 'host.open', 'shell.event', 'sample.create', 'mcp.listTools', 'mcp.callTool', 'session.start', 'session.models', 'media.create', 'install.request'] as const satisfies ReadonlyArray<keyof DaemonToAdapter>;
 
 /** Runs the bridge until `input` ends. */
 export async function runStdioBridge(options: StdioBridgeOptions): Promise<void> {
@@ -115,7 +120,11 @@ export async function runStdioBridge(options: StdioBridgeOptions): Promise<void>
     const helloExtras = { ...hostSaid, ...(hostSaid.runtime === undefined && own.dir ? { runtime: { dir: own.dir, version: own.version } } : {}) };
     // Only the calls the host declared in its caps are forwarded (wake → wake.deliver; open → host.open, and the
     // shell.event of the views it opened). The daemon sends no others; one that came anyway is methodNotFound here.
-    const declared: AdapterCaps = caps && typeof caps === 'object' ? caps : {};
+    const declared: AdapterCaps = caps && typeof caps === 'object' ? { ...caps } : {};
+    if (options.installs === false && declared.installs) {
+      delete declared.installs;
+      log('stdio: caps.installs is ignored: this command runs in an agent\'s session, and the person answers install requests');
+    }
     const forwards: Record<(typeof DAEMON_CALLS)[number], boolean> = {
       'wake.deliver': !!declared.wake,
       'host.open': !!declared.open,
@@ -131,6 +140,8 @@ export async function runStdioBridge(options: StdioBridgeOptions): Promise<void>
       'session.models': declared.sessions?.start === true && declared.sessions.models === true,
       // Speech, transcripts, pictures, music, sound effects and video the app makes, and with them `media.cancel` down and `media.progress` up.
       'media.create': adapterMediaKinds(declared.media).length > 0,
+      // Templates agents need and the person decides about, for the app this home belongs to (`host.json`).
+      'install.request': declared.installs === true,
     };
     const handlers: DaemonCallHandlers & ClientCallHandlers = {};
     for (const method of DAEMON_CALLS) if (forwards[method]) (handlers as Record<string, (p: unknown) => Promise<unknown>>)[method] = (p) => callHost(method, p);

@@ -405,6 +405,14 @@ which files. `session` and `workspace` are set when one of your harness's sessio
 no session, so find the card by its link: `followArtifacts` in the same file drops it from every session. Keep the `open-artifacts://artifact/<id>` link as the key: the page address can
 change when the daemon restarts on another port, and `viewUrl(url)` gives the current one.
 
+## Optional: offer it as a part of your product
+
+An app with an Open Artifacts home of its own can say once what its product offers, with `host` of `createHarness`: which
+types, whose templates, its own marketplace, what is installed from the start, and where in its pages people do things.
+It then lists, installs and starts templates in its own pages with `oa.templates`, and `host.onInstallRequest` asks the
+person when an agent needs one. See [Carry Open Artifacts as part of your app](integrating/host-app.md) and
+[`examples/host-app`](../examples/host-app/README.md).
+
 ## Optional: answer pages' model calls
 
 A page can ask a model for text, and the person picks who answers. Pass `sample` to `createHarness` and your app is one
@@ -561,6 +569,7 @@ and the Shell still take the older names, and send them to a peer that speaks on
 | Frames, top-level views, origins, thumbnails, theming | [integrating/embedding.md](integrating/embedding.md) |
 | Types whose pages live on another computer | [integrating/remote-types.md](integrating/remote-types.md) |
 | Which runtime runs, updates, pins | [integrating/runtime.md](integrating/runtime.md) |
+| Offering it as a part of your own product: types, your own marketplace, installs in your pages | [integrating/host-app.md](integrating/host-app.md) |
 | Answering pages' model calls with your app's model | [integrating/sampling.md](integrating/sampling.md) |
 | A program of your own that makes speech, transcripts, pictures, music, sound effects or video for artifacts (a media source) | [integrating/media.md](integrating/media.md) |
 | One tool of an MCP server as a media source, with a mapping | [integrating/media.md#a-tool-of-a-connector](integrating/media.md#a-tool-of-a-connector) |

@@ -35,6 +35,13 @@
  *   const result = await round.result;   // what the adapter's `sample.run` resolved with
  *   round.deltas;                        // the `sample.delta` texts, in order
  *
+ * With {@link FakeDaemonOptions.host} it plays the daemon of an app that carries Open Artifacts, and
+ * {@link FakeDaemon.installRequest} an agent that needs a template the person decides about:
+ *
+ *   const fake = await startFakeDaemon({ host: { harness: 'my-app', ...declaration } });
+ *   const ask = await fake.installRequest({ entry: 'report@my-app' });   // `host.onInstallRequest` is called
+ *   assert.equal(await ask.answer, 'install');                           // what the app said
+ *
  * {@link FakeDaemon.media} plays the daemon's side of a media call: it sends `media.create` with a folder of its own
  * (`put.dir`, or with `files: 'url'` only one-time addresses it serves itself), collects `media.progress`, and
  * `cancel()` sends `media.cancel`; `files` reads back what the adapter handed over:
@@ -85,6 +92,9 @@ import {
   type HarnessSampleCreateResult,
   type HarnessSampleDelta,
   type HostToShell,
+  type InstallAnswer,
+  type InstallAnswered,
+  type InstallRequest,
   type ShellEventParams,
   type ShellToHost,
   type ViewContextResult,
@@ -102,6 +112,7 @@ import {
   type WakeDeliverParams,
   type WakeDeliverResult,
 } from '@openartifactsai/protocol';
+import { declareHost, type HostDeclaration } from './host.ts';
 import { acceptWebSocket, type WebSocketConnection } from './testing-ws.ts';
 
 /** One call the fake daemon took from an adapter. */
@@ -196,6 +207,13 @@ export interface FakeDaemonOptions {
    * to have adapters use it.
    */
   runtimeStatus?: Partial<RuntimeStatus>;
+  /**
+   * The home belongs to this app, which carries Open Artifacts: `host.json` is written as `createHarness({ host })` would,
+   * and `daemon.json` names it, so an adapter with the same `harness` and `host` connects.
+   */
+  host?: HostDeclaration & { harness: string };
+  /** What `install.answer` answers (default: `installed` with the entry's name as the type, or `declined`). */
+  onInstallAnswer?: (request: InstallRequest, answer: InstallAnswer) => InstallAnswered | Promise<InstallAnswered>;
   /** Answers `runtime.update` (default: nothing to update). */
   onRuntimeUpdate?: (version: string | undefined) => RuntimeUpdateResult | Promise<RuntimeUpdateResult>;
 }
@@ -252,6 +270,12 @@ export interface FakeDaemon {
    * `request('mcp.listTools', {})`.
    */
   mcpCall(params: Partial<HarnessMcpCallToolParams> & { server: string; tool: string }): FakeMcpCall;
+  /**
+   * Sends `install.request` to the connected adapter, as the daemon does when an agent needs a template the person
+   * decides about. Missing fields get defaults: a fresh `id`, the entry `report@my-app`, a `docs` template. It waits in
+   * `install.requests` until the adapter answers it with other than `failed`; `answer` resolves with what it said.
+   */
+  installRequest(request?: Partial<InstallRequest>): Promise<{ request: InstallRequest; answer: Promise<InstallAnswer> }>;
   /** Sends any call to the connected adapter. */
   request<M extends keyof DaemonToAdapter>(method: M, params: DaemonToAdapter[M]['params']): Promise<DaemonToAdapter[M]['result']>;
   /** Sends an event to adapters that subscribed. */
@@ -312,6 +336,8 @@ export async function startFakeDaemon(options: FakeDaemonOptions = {}): Promise<
   const sampleCalls = new Map<string, string>();
   let nextRound = 1;
   const mediaProgress: HarnessMediaProgress[] = [];
+  /** Templates that wait for the person, by request id. */
+  const installs = new Map<string, { request: InstallRequest; done: (answer: InstallAnswer) => void }>();
   /** Media calls by id: their progress, and the one-time addresses of their files. */
   const mediaCalls = new Map<string, { progress: HarnessMediaProgress[] }>();
   const mediaLinks = new Map<string, { dir: string; inputs: Map<string, { path: string; mime: string }> }>();
@@ -418,6 +444,16 @@ export async function startFakeDaemon(options: FakeDaemonOptions = {}): Promise<
         const back = (params as { messages?: InboxMessage[] }).messages ?? [];
         inboxes.set(session, [...back, ...(inboxes.get(session) ?? [])]);
         return { ok: true, returned: back.length };
+      }
+      case 'install.requests':
+        return { requests: [...installs.values()].map((i) => i.request) };
+      case 'install.answer': {
+        const { id, answer } = params as { id: string; answer: InstallAnswer };
+        const asked = installs.get(id) ?? fail('not_found', `No request ${id}.`);
+        const said: InstallAnswered = (await options.onInstallAnswer?.(asked.request, answer)) ?? (answer === 'install' ? { state: 'installed', type: asked.request.entry.split('@')[0]! } : { state: 'declined' });
+        if (said.state !== 'failed') installs.delete(id);
+        asked.done(answer);
+        return said;
       }
       case 'subscribe':
         subscribed = !!(params as { on?: boolean }).on;
@@ -611,7 +647,9 @@ export async function startFakeDaemon(options: FakeDaemonOptions = {}): Promise<
   await new Promise<void>((done) => http.listen(0, '127.0.0.1', done));
   const server = { url: `http://127.0.0.1:${(http.address() as AddressInfo).port}` };
   mkdirSync(home, { recursive: true });
-  writeFileSync(join(home, 'daemon.json'), JSON.stringify({ url: server.url, port: Number(server.url.split(':')[2]), pid: process.pid, token, version }));
+  const { harness: app, ...declaration } = options.host ?? { harness: '' };
+  const host = options.host ? { host: declareHost(home, app, declaration) } : {};
+  writeFileSync(join(home, 'daemon.json'), JSON.stringify({ url: server.url, port: Number(server.url.split(':')[2]), pid: process.pid, token, version, ...host }));
 
   /** Sends a call; `onId` learns its JSON-RPC id before it goes out. */
   const send = <M extends keyof DaemonToAdapter>(method: M, params: DaemonToAdapter[M]['params'], onId?: (id: string) => void): Promise<DaemonToAdapter[M]['result']> =>
@@ -774,6 +812,24 @@ export async function startFakeDaemon(options: FakeDaemonOptions = {}): Promise<
     },
     sessionModels() {
       return request('session.models', {});
+    },
+    async installRequest(given = {}) {
+      const entry = given.entry ?? 'report@my-app';
+      const full: InstallRequest = {
+        id: `ins_fake${nextRound++}`,
+        entry,
+        name: 'Report',
+        summary: 'A report.',
+        base: ['docs'],
+        marketplace: entry.split('@')[1] ?? 'my-app',
+        official: false,
+        at: new Date().toISOString(),
+        sessions: [],
+        ...given,
+      };
+      const answer = new Promise<InstallAnswer>((done) => installs.set(full.id, { request: full, done }));
+      await request('install.request', full);
+      return { request: full, answer };
     },
     request,
     sample,

@@ -650,6 +650,11 @@ export function GalleryDetail({
               {warning}
             </SettingsNote>
           ))}
+          {card.blocked && (
+            <SettingsNote tone="warning" data-testid="gallery-blocked">
+              {card.blocked}
+            </SettingsNote>
+          )}
           {offer === 'install-as' && (
             <div className="oa-gdetail-as">
               <SettingsNote tone="warning" data-testid="gallery-clash">

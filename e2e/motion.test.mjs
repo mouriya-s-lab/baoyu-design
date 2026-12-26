@@ -25,7 +25,7 @@ import { findChrome, launch as launchBrowser, screenshots, useBrowserPool } from
 useBrowserPool();
 import { enableMotionTools } from './lib/motion.mjs';
 import { cli } from './lib/cli.mjs';
-import { buttonNamed, checkCanvasPinch, clickOn, middleOf, pinchOver, safariPinch, textIn } from './lib/editor.mjs';
+import { buttonNamed, checkCanvasPinch, clickOn, hostPage, middleOf, pinchOver, safariPinch, textIn } from './lib/editor.mjs';
 
 // Exercise optional tools with explicit preferences in an isolated browser profile.
 const optionalTools = [
@@ -3269,8 +3269,7 @@ describe(`${TYPE} comment marks`, { skip: skip() || (browserSkip && 'no Chrome')
     const origin = new URL(publicUrl).origin;
     const opened = await run.json(['open', root, '--shell', origin, '--json']);
     browser = await launchBrowser({ width: 1440, height: 900, initialStorage: { 'open-artifacts.video.flags': JSON.stringify(tools), 'motion-timecode': 'on' } });
-    // The server's own root (plain text, no CSP) stands in for the Shell's page, on the same origin.
-    shell = await browser.load(origin + '/', { ready: 'document.readyState === "complete"', ignore: [/\/favicon\.ico$/] });
+    shell = await browser.load(hostPage(origin), { ready: 'document.readyState === "complete"', ignore: [/\/favicon\.ico$/] });
     await shell.evaluate(`(() => {
       window.__messages = [];
       addEventListener('message', e => window.__messages.push(e.data));

@@ -1015,10 +1015,12 @@ export interface ArtifactsPageProps {
    * installed templates used last (one row at most) and Browse templates…. Needs `PageEnv.settings`.
    */
   gallery?: boolean;
+  /** Only the Templates view, without the page's title, tabs and library: for an app that has these itself (`embedLibrary`'s `view`). */
+  only?: 'templates';
 }
 
 /** The page. */
-export function ArtifactsPage({ canCreate, theme, platform, searchButton = true, createButton = true, createSession = true, tileGroups, headingTools, cardActions, settingsSections, pinToSidebar = false, gallery = false }: ArtifactsPageProps) {
+export function ArtifactsPage({ canCreate, theme, platform, searchButton = true, createButton = true, createSession = true, tileGroups, headingTools, cardActions, settingsSections, pinToSidebar = false, gallery = false, only }: ArtifactsPageProps) {
   const { t, api, settings: settingsRoutes } = usePageEnv();
   const canImport = typeof api.importLink === 'function';
   const sessionTitle = useSessionTitle();
@@ -1051,7 +1053,9 @@ export function ArtifactsPage({ canCreate, theme, platform, searchButton = true,
   const closeGallery = usePage((s) => s.closeGallery);
   /** The host has the gallery: its tab, and the Browse templates… tile. */
   const hasGallery = gallery && settingsRoutes !== undefined;
-  const inGallery = hasGallery && galleryAt !== null && !inSettings;
+  const inGallery = hasGallery && (only === 'templates' || galleryAt !== null) && !inSettings;
+  /** The Templates view is all there is ({@link ArtifactsPageProps.only}): nothing to go back to. */
+  const galleryOnly = inGallery && only === 'templates';
   /** The settings or the gallery are on screen, in place of the library. */
   const inView = inSettings || inGallery;
   const hasFolders = api.folders !== undefined;
@@ -1658,9 +1662,11 @@ export function ArtifactsPage({ canCreate, theme, platform, searchButton = true,
     </header>
   ) : (
     <header className="oa-nbar" data-testid="narrow-bar" data-back="true">
-      <button type="button" className="oa-tool" data-testid="narrow-back" aria-label={t('narrow.back')} title={t('narrow.back')} onClick={narrowBack}>
-        <Icon d={BACK_ICON} size={18} />
-      </button>
+      {!galleryOnly && (
+        <button type="button" className="oa-tool" data-testid="narrow-back" aria-label={t('narrow.back')} title={t('narrow.back')} onClick={narrowBack}>
+          <Icon d={BACK_ICON} size={18} />
+        </button>
+      )}
       <h1 tabIndex={-1} data-testid="narrow-title">
         {inSettings ? t('settings') : inGallery ? t('tab.gallery') : t('narrow.all')}
       </h1>
@@ -1854,14 +1860,14 @@ export function ArtifactsPage({ canCreate, theme, platform, searchButton = true,
             )
           ) : (
           <>
-          <div className="oa-heading" data-tabs={settingsRoutes !== undefined}>
+          {!galleryOnly && <div className="oa-heading" data-tabs={settingsRoutes !== undefined}>
             <div className="oa-title">
               <h1>{t('title')}</h1>
               <VersionBadge />
             </div>
             {settingsRoutes === undefined && tools}
-          </div>
-          {settingsRoutes !== undefined && (
+          </div>}
+          {!galleryOnly && settingsRoutes !== undefined && (
             <div className="oa-tabbar">
               <nav className="oa-tabs" aria-label={t('tab.label')}>
                 <button
@@ -1890,7 +1896,13 @@ export function ArtifactsPage({ canCreate, theme, platform, searchButton = true,
           {inSettings ? (
             <SettingsView sections={settingsSections} canCreate={canCreate} gallery={hasGallery} />
           ) : inGallery ? (
-            <GalleryView canCreate={canCreate} />
+            galleryOnly ? (
+              <div style={{ paddingTop: 16 }}>
+                <GalleryView canCreate={canCreate} />
+              </div>
+            ) : (
+              <GalleryView canCreate={canCreate} />
+            )
           ) : inFolder && current === undefined ? null : narrowHome ? (
             narrowHomeBody
           ) : (

@@ -14,6 +14,7 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { OpenArtifactsError, PROTOCOL_MAX, PROTOCOL_MIN, type DaemonHealth, type DaemonState, type ProtocolRange } from '@openartifactsai/protocol';
 import { fetchCurrentOrLegacy, legacyUrl, markerOf, withLegacyHeaderNames, type PeerNames } from '@openartifactsai/protocol/legacy-wire';
+import { hostDigest, hostProblem, servesHost } from './host.ts';
 import { adoptLegacyEnv, homeFromEnv, resolveHome, withLegacyEnv } from './legacy.ts';
 import { isWholeRuntime, keepRuntimeCopy } from './runtime-copy.ts';
 import { compareVersions, rankRuntimes, readRuntimePin, realOrResolved, runtimeCandidates, runtimeEnv, within, type OwnRuntime, type RuntimeCandidate } from './runtimes.ts';
@@ -306,6 +307,9 @@ export function startDaemonProcess(bin: string, options: { env?: NodeJS.ProcessE
  * running daemon older than the caller's own runtime (`own`, or `version` with `bin`) is replaced; the harnesses
  * connected to it reconnect. A newer runtime that is only on disk does not replace a running daemon: the daemon
  * switches to it by itself once idle.
+ *
+ * In the home of an app that carries Open Artifacts (`host.json`, `host.ts`) the daemon goes by that file as it is now: a
+ * running one of another file is replaced, and a runtime too old to know the file is refused (`unsupported`).
  */
 export async function ensureDaemon(options: EnsureDaemonOptions = {}): Promise<DaemonState> {
   const { timeoutMs = 15_000 } = options;
@@ -313,7 +317,14 @@ export async function ensureDaemon(options: EnsureDaemonOptions = {}): Promise<D
   const home = options.home ?? env.OPEN_ARTIFACTS_HOME ?? undefined;
   const running = await readDaemon(home);
   let plan = daemonStartPlan({ ...options, env });
-  if (running && (!plan.floor || !isOlderVersion(running.version ?? '0.0.0', plan.floor))) return running;
+  if (running && (!plan.floor || !isOlderVersion(running.version ?? '0.0.0', plan.floor)) && servesHost(running, openArtifactsHome(home))) return running;
+  if (running?.pid === process.pid) {
+    // Not one to replace: it ends with this process. Its newer runtime can wait; the app's limits cannot.
+    if (servesHost(running, openArtifactsHome(home))) return running;
+    throw new OpenArtifactsError('unsupported', 'The open-artifacts daemon in this process does not go by this home\'s host.json as it is now.', {
+      fix: 'Declare host (declareHost, or createHarness) before you start the daemon in your process; to change it, close that daemon and start it again.',
+    });
+  }
   // The caller's own runtime is to start, and its host replaces its folder in place: copy it to the shared folder
   // first, and start the copy (see `OwnRuntime.copy`). The copy is what the daemon would keep after `hello` anyway.
   const first = plan.tries[0]?.candidate;
@@ -331,6 +342,8 @@ export async function ensureDaemon(options: EnsureDaemonOptions = {}): Promise<D
     });
   }
   if (running) await replaceDaemon(running, 5_000);
+  /** Runtimes that started without the app's limits, by version. */
+  const tooOld: string[] = [];
   const logFile = join(openArtifactsHome(home), 'logs', 'daemon.out');
   const deadline = Date.now() + timeoutMs;
   // What the host's own start threw, per runtime: the error names them when no daemon came up.
@@ -357,14 +370,28 @@ export async function ensureDaemon(options: EnsureDaemonOptions = {}): Promise<D
     while (Date.now() < deadline) {
       await new Promise((done) => setTimeout(done, 150));
       const state = await readDaemon(home);
-      if (state) return state;
+      if (state && servesHost(state, openArtifactsHome(home))) return state;
+      if (state) {
+        // It knows no `host.json`, so it would offer what the app ruled out: not even for a moment.
+        tooOld.push(state.version);
+        await replaceDaemon(state, 5_000);
+        exited = true;
+        break;
+      }
       // It ended without a daemon (a broken runtime): the next one; one that lost a race to another starter is found above.
       if (exited) break;
     }
     if (!exited) break;
   }
   const state = await readDaemon(home);
-  if (state) return state;
+  if (state && servesHost(state, openArtifactsHome(home))) return state;
+  if (tooOld.length) {
+    throw new OpenArtifactsError('unsupported', `This home has a host.json (sha256 ${hostDigest(openArtifactsHome(home))}), and the runtime that started does not go by it (${tooOld.join(', ')}).`, {
+      fix: 'Carry a newer @openartifactsai/cli in the app (createHarness: runtime).',
+    });
+  }
+  const problem = hostProblem(openArtifactsHome(home));
+  if (problem) throw new OpenArtifactsError('invalid_host', `The open-artifacts daemon did not start: ${problem}`);
   const why = thrown.length ? ` The host's start failed: ${thrown.join('; ')}.` : '';
   throw new OpenArtifactsError('daemon_failed', `The open-artifacts daemon did not start; see ${logFile}.${why}`);
 }

@@ -33,7 +33,8 @@ export function RestrictedNotice() {
   const [error, setError] = useState('');
   const restricted = artifact?.restricted;
   if (!restricted || boot.pending) return null;
-  const sites = hostsOf(restricted.network);
+  // The board editors load their fonts from Google's; a page has only what its template names.
+  const sites = [...(artifact.type === 'page' ? [] : ['Google Fonts']), ...hostsOf(restricted.network)];
   const liftable = !boot.cloud && !boot.typeServer && !boot.snapshot && role === 'owner';
   const name = artifact.template?.name || artifact.template?.slug || '';
   return (

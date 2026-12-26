@@ -29,8 +29,8 @@ const typeName = (t: Translate, id: string): string => {
 };
 
 /** The line a restricted artifact's card says: its own files, and the sites it may reach. */
-export function restrictionText(t: Translate, restricted: NonNullable<PageArtifact['restricted']>): string {
-  const sites = restrictionSites(restricted);
+export function restrictionText(t: Translate, artifact: Pick<PageArtifact, 'type'>, restricted: NonNullable<PageArtifact['restricted']>): string {
+  const sites = restrictionSites(restricted, artifact.type);
   return sites.length ? t('restricted.reaches', { sites: sites.join(', ') }) : t('restricted.reachesNone');
 }
 
@@ -66,7 +66,7 @@ export function TemplateMenuItems({ artifact, t, onSave, onLift }: { artifact: P
       )}
       {artifact.restricted && !lift && (
         <div className="oa-menu-note" role="none" data-testid="card-restricted">
-          {restrictionText(t, artifact.restricted)}
+          {restrictionText(t, artifact, artifact.restricted)}
         </div>
       )}
       {lift && (
@@ -74,7 +74,7 @@ export function TemplateMenuItems({ artifact, t, onSave, onLift }: { artifact: P
           <Icon d={ICON.shield} />
           <span className="oa-menu-label">
             {t('restricted.lift')}
-            <span className="oa-fs-menu-about">{restrictionText(t, artifact.restricted!)}</span>
+            <span className="oa-fs-menu-about">{restrictionText(t, artifact, artifact.restricted!)}</span>
           </span>
         </button>
       )}
@@ -227,7 +227,7 @@ function LiftRestrictionDialog({ artifact, returnFocus, onClose }: { artifact: P
   return (
     <Dialog label={title} onClose={onClose} returnFocus={returnFocus} testId="unrestrict-dialog">
       <h2>{title}</h2>
-      <p>{restrictionText(t, restricted)}</p>
+      <p>{restrictionText(t, artifact, restricted)}</p>
       {artifact.template && <p>{t('restricted.from', { name: artifact.template.name || artifact.template.slug })}</p>}
       <p>{t('restricted.confirmBody')}</p>
       {error && (

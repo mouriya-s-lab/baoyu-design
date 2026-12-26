@@ -1,0 +1,14 @@
+{
+  "slug": "landing-page",
+  "uid": "9a6f7e2d-52a0-4e0f-b7de-2c1a4b8f5d04",
+  "name": "Landing page",
+  "title": "Landing page",
+  "description": "A page that sells one thing.",
+  "summary": "A page that sells one thing.",
+  "category": "Web",
+  "version": "1.0.0",
+  "author": { "name": "My App" },
+  "base": "page",
+  "skill": "SKILL.md",
+  "intents": ["landing page"]
+}

@@ -40,19 +40,26 @@ import {
   type SiteTypeStanding,
   type TypesSiteType,
   fetchCurrentOrLegacy,
+  hostRefusal,
+  hostTemplate,
+  hostTitle,
 } from '@openartifactsai/protocol';
-import { checkTypePackage, leftOutOfPackage } from '@openartifactsai/server-sdk/type-package';
-import { moveIntoPlace, unpackZip, zipBytes, ZipRefusal, type ArchiveEntry, type CheckedZipFile } from '@openartifactsai/server-sdk/zip';
+import { checkTypePackage, leftOutOfPackage, type CheckedTypePackage } from '@openartifactsai/server-sdk/type-package';
+import { moveIntoPlace, unpackZip, unpackZipFile, zipBytes, ZipRefusal, type ArchiveEntry, type CheckedZipFile } from '@openartifactsai/server-sdk/zip';
+import { bringsCode, currentHost } from './embedding-host.ts';
 import { ensureDir, files, readJson, writeFileAtomic } from './paths.ts';
 import { checkType, packageFolderEntries } from './type-authoring.ts';
 import { folderFacts, packageDigest, typeChanges } from './type-changes.ts';
 import { previewPromptLine } from './template-discovery.ts';
+import { SCRIPTED_BASES } from './templates.ts';
 import type { TypeInfo, TypeRegistry } from './types.ts';
 
 /** The most bytes `types install <url>` reads: a package's own limit and room for its zip headers. */
 export const PACKAGE_DOWNLOAD_MAX = TYPE_PACKAGE_LIMITS.totalBytes + 4 * 1024 * 1024;
 /** How long `types install <url>` waits for the whole package, ms. */
 export const PACKAGE_DOWNLOAD_MS = 60_000;
+/** The largest starter file read to see whether it brings a script; a larger one counts as bringing one. */
+const SCRIPT_READ_MAX = 4 * 1024 * 1024;
 /** Redirects followed, each to the same scheme. */
 const MAX_REDIRECTS = 5;
 
@@ -162,6 +169,36 @@ const refuse = (message: string, fix?: string): OpenArtifactsError => new OpenAr
 const listed = (problems: TypeCheckProblem[]): string => problems.map((p) => `  - ${p.message}`).join('\n');
 
 /**
+ * Why the app that carries Open Artifacts here does not offer a package, or null: every way a type gets installed reads
+ * its package here, so no address, file or marketplace passes by what the app said.
+ */
+async function packageRefusal(bytes: Uint8Array, pkg: CheckedTypePackage, entry: string | null): Promise<string | null> {
+  const host = currentHost();
+  if (!host) return null;
+  // A file or an address is of no marketplace: where the person adds none, it would be a way around that.
+  if (host.marketplaces?.userAdded === false && !entry) return `${hostTitle(host)} installs templates from its own marketplaces only.`;
+  const base = isTemplateManifest(pkg.manifest) ? templateBases(pkg.manifest) : [];
+  let scripts: boolean | undefined;
+  if (host.types?.thirdParty === 'scriptless' && base.length) {
+    const folders = base.map((b) => `${starterFolderOf(pkg.manifest, b)}/`);
+    const starter = pkg.files.filter((f) => folders.some((folder) => f.path.startsWith(folder)));
+    const text = new Map<string, string>();
+    // Only what could hold a script is unpacked; `bringsCode` goes by the name of the rest.
+    for (const f of starter) if (f.entry.size <= SCRIPT_READ_MAX) text.set(f.path, (await unpackZipFile(bytes, f)).toString('utf8'));
+    scripts = bringsCode(base, starter.map((f) => f.path), (path) => {
+      const found = text.get(path);
+      if (found === undefined) throw new Error('not read');
+      return found;
+    });
+  }
+  return hostRefusal(host, { id: pkg.id, scope: 'installed', base, ...(scripts === undefined ? {} : { scripts }) })?.reason ?? null;
+}
+
+/** A template's manifest as the host of this home offers it (`hostTemplate`): what a preview and its changes say of it. */
+const offeredManifest = <T extends ArtifactTypeManifest>(manifest: T): T =>
+  isTemplateManifest(manifest) ? { ...manifest, ...hostTemplate(currentHost(), { base: templateBases(manifest), templates: Array.isArray(manifest.templates) ? manifest.templates : [] }) } : manifest;
+
+/**
  * Reads a package's bytes and checks all of it before anything is written (`checkTypePackage`, shared with a site's
  * `types.import`): the zip's shape (`checkZip`: one top
  * folder, plain files, no `..`, absolute path, backslash, NUL or name given twice by case or Unicode form, the size
@@ -173,6 +210,8 @@ export async function readTypePackage(bytes: Uint8Array, source: string, o: { as
   // Lenient: a zip made by hand (files at its top, Finder's `__MACOSX/`, dotfiles) installs as the folder it holds.
   const pkg = await checkTypePackage(bytes, source, { as: o.as ?? null, lenient: true });
   const { id, uid } = pkg;
+  const refused = await packageRefusal(bytes, pkg, o.entry ?? null);
+  if (refused) throw new OpenArtifactsError('unsupported', refused, { status: 403 });
   const warnings: string[] = [];
   if (pkg.skipped.length) warnings.push(`Left out (a type to share never holds them): ${shortList(pkg.skipped)}.`);
   const known = installedEntry(id);
@@ -191,15 +230,17 @@ export async function readTypePackage(bytes: Uint8Array, source: string, o: { as
   if (other) warnings.push(`A ${other.scope} type ${id} (${other.dir}) wins over an installed one of the same id: this one stays hidden until it is gone.`);
   warnings.push(...builtinIntentWarnings(pkg.manifest));
   // A template: what its artifacts are, and the files a new one starts with (its starter folders').
-  const bases = isTemplateManifest(pkg.manifest) ? templateBases(pkg.manifest) : [];
+  const manifest = offeredManifest(pkg.manifest);
+  const bases = isTemplateManifest(manifest) ? templateBases(manifest) : [];
   const starters = bases.map((b) => `${starterFolderOf(pkg.manifest, b)}/`);
   const template = bases.length ? { base: bases, starter: pkg.files.map((f) => f.path).filter((p) => starters.some((s) => p.startsWith(s))).sort() } : null;
   const skillText = pkg.skill?.text ?? null;
   // What an update changes from the copy installed now (the capabilities, sites and SKILL.md the person agreed to).
-  const before = known ? folderFacts(join(files.installedTypes(), id)) : null;
-  const changed = before ? typeChanges(before, { manifest: pkg.manifest, capabilities: pkg.capabilities, network: pkg.network, skill: skillText }) : null;
+  const facts = known ? folderFacts(join(files.installedTypes(), id)) : null;
+  const before = facts?.manifest ? { ...facts, manifest: offeredManifest(facts.manifest) } : facts;
+  const changed = before ? typeChanges(before, { manifest, capabilities: pkg.capabilities, network: pkg.network, skill: skillText }) : null;
   // A template's line in every session's prompt: shown as it is, and marked when an update changes it.
-  const promptLine = previewPromptLine(pkg.manifest, { id, skill: skillText, entry: o.entry ?? null });
+  const promptLine = previewPromptLine(manifest, { id, skill: skillText, entry: o.entry ?? null });
   const linedBefore = before && known ? previewPromptLine(before.manifest, { id, skill: before.skill, entry: known.marketplace ? `${known.marketplace.slug}@${known.marketplace.name}` : null }) : null;
   const changes = changed && linedBefore !== promptLine ? { ...changed, promptLine: { from: linedBefore, to: promptLine } } : changed;
   const digest = await packageDigest(bytes, pkg.files);
@@ -261,8 +302,8 @@ export function previewText(p: TypePackagePreview): string {
     ...marketplaceLines(p),
     ...p.warnings.map((w) => `  note:         ${w}`),
     p.template
-      ? (p.template.base.includes('page')
-          ? '  Nothing of it runs on this computer. A page made with it is its HTML: it runs in your browser, limited to the network above, until you lift that.'
+      ? (p.template.base.some((base) => SCRIPTED_BASES.includes(base))
+          ? '  Nothing of it runs on this computer. A page, design or design system made with it holds its HTML: that runs in your browser, limited to the network above, until you lift that.'
           : '  Nothing of it runs on this computer: its artifacts open in the built-in editor of their type.')
       : '  Its page runs in your browser, limited to the network above; nothing of it runs on this computer outside the page.',
     "  Its SKILL.md, title and description are the publisher's: agents are told they cannot grant permissions or widen a task.",

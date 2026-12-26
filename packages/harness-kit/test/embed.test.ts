@@ -313,6 +313,22 @@ describe('embedLibrary', () => {
     assert.deepEqual(alone.sent[0]!.message.caps, {});
   });
 
+  it('view templates: the address of the Templates view alone, on one template when it is named', () => {
+    const at = (options: Record<string, unknown>, src = ''): string => {
+      const win = new FakeWindow();
+      const frame = fakeFrame();
+      if (src) frame.src = src;
+      embedLibrary(frame, { window: win, ...options });
+      win.dispatch({ openArtifacts: 'home_hello' }, SHELL, frame.contentWindow);
+      assert.equal(frame.sent.length, 1, 'it still talks to that page');
+      return frame.src;
+    };
+    assert.equal(at({ url: `${SHELL}/`, view: 'templates' }), `${SHELL}/?view=templates#templates`);
+    assert.equal(at({ url: SHELL, view: 'templates', template: 'brief@my-app' }), `${SHELL}/?view=templates#templates/brief%40my-app`);
+    assert.equal(at({ view: 'templates' }, `${SHELL}/`), `${SHELL}/?view=templates#templates`, 'a frame that has its address already');
+    assert.equal(at({ url: `${SHELL}/` }), `${SHELL}/`);
+  });
+
   it('takes the messages of a home page from before the rename (keyed openArtifact only)', () => {
     const win = new FakeWindow();
     const frame = fakeFrame();

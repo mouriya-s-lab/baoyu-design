@@ -52,6 +52,7 @@
  *
  * - `template.ts`: templates (types with a `base`), start inputs and prompts, the gallery fields.
  * - `marketplace.ts`: marketplaces (`marketplace.json`, its lock), and what the gallery is answered.
+ * - `embedding-host.ts`: what an app that carries Open Artifacts in a home of its own offers (`host.json`).
  * - `statistics.ts`: anonymous statistics: the two requests' bodies, the names they may carry, and how a report is built.
  * - `start-files.ts`: the files a person adds on a start form, kept in the new artifact's `sources/`.
  *
@@ -108,7 +109,11 @@ export * from './type-authoring.ts';
 export * from './type-package.ts';
 export * from './template.ts';
 export * from './start-files.ts';
+export * from './prompt-languages.ts';
+export * from './start-form.ts';
+export * from './start-prompt.ts';
 export * from './marketplace.ts';
+export * from './embedding-host.ts';
 export * from './statistics.ts';
 export * from './stream.ts';
 export * from './pending.ts';

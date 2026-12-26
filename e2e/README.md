@@ -1964,6 +1964,19 @@ suite becomes a source and the first dialog has none.
 - With `DO_NOT_TRACK` the switch is off, cannot be used and says why. The notice, the cards, the install line and the settings are in Chinese on a Chinese page.
 - `OA_E2E_SHOTS=<folder>`: the notice, the home page, the install dialog, the details, Templates and the settings, light and dark, at 1280 and 375 px, some in Chinese too.
 
+**The code in a template's artboards and previews** (`template-boards.test.mjs`, Chrome only)
+
+- A daemon from source and a server of the test that writes down what reaches it. A design's artboard and a design system's component preview hold a script that tries each way out: `fetch`, a beacon, an image, a script, a stylesheet, a frame, the same through the page around it, a form, a popup, and taking the page elsewhere.
+- Made with somebody else's template, nothing arrives and the page stays; the artifact still opens, its scripts still draw, and the bar says it runs restricted. The same files in the person's own template reach what they did before.
+
+**An app that carries Open Artifacts** (`host-app.test.mjs`, Chrome only; `examples/host-app` with a daemon of its own, started from source as the app starts it)
+
+- The app's page lists its own templates: the preinstalled one ready, one marked with the reason the app does not offer it, none official. GitHub and npm point at a port nobody listens on, so the start is offline.
+- `make status-report@my-app: Week 30`: the agent stops, the app asks, **Install** installs it, and the agent goes on by itself; the artifact shows in the app. **Not now** is told to the agent, which is not asked again at once.
+- The app's own start form makes an artifact with a file the person added; another template installs with one click.
+- `embedLibrary` with `view: 'templates'` in a frame: the app's marketplace under its own title, no heading, no tabs, no way to add or remove a marketplace or make a template, and no folder of the app's.
+- A new declaration at the next start replaces the daemon: a type it now offers is no longer marked, and the preinstalled template the person uninstalled stays away. With `sameSourceOnly`, a marketplace whose entries are in another repository and at an address lists none of them, and that address hears nothing.
+
 **Marketplaces from the command line** (`marketplaces.test.mjs`, no browser)
 
 - A daemon from source with its own home; `OPEN_ARTIFACTS_GITHUB_API` and `OPEN_ARTIFACTS_GITHUB_RAW` point at a local stand-in for GitHub (`lib/fake-github.mjs`), so the real one (and the official marketplace) is never read.

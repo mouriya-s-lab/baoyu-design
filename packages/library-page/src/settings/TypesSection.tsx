@@ -76,7 +76,7 @@ function TypeRow({
             {(type.source === 'local' || !type.source) && <Tag>{type.scope}</Tag>}
             <Tag>{type.runtime}</Tag>
             {type.version && <Tag>v{type.version}</Tag>}
-            {!type.enabled && <Tag tone="warning">{t('disabled')}</Tag>}
+            {type.blocked ? <Tag tone="warning">{t('gallery.blocked')}</Tag> : !type.enabled && <Tag tone="warning">{t('disabled')}</Tag>}
             {type.shadowedBy && <Tag tone="warning">{t('shadowedBy', { root: type.shadowedBy })}</Tag>}
           </span>
           {type.description && <span className="oa-set-hint oa-set-clamp">{type.description}</span>}
@@ -93,6 +93,7 @@ function TypeRow({
               {type.installedFrom && <span className="oa-set-hint oa-set-faint oa-set-wrap">{t('installedFrom', { source: type.installedFrom })}</span>}
             </>
           )}
+          {type.blocked && <SettingsNote tone="warning">{type.blocked}</SettingsNote>}
           {type.problems.length > 0 && <SettingsNote tone="warning">{type.problems.join(' ')}</SettingsNote>}
           {(creatable || exportable || type.source === 'installed') && (
             <span className="oa-set-actions">
@@ -125,7 +126,7 @@ function TypeRow({
         </>
       }
     >
-      <SettingsSwitch checked={type.enabled} aria-label={t(type.enabled ? 'turnTypeOff' : 'turnTypeOn', { type: type.title })} onChange={onToggle} />
+      <SettingsSwitch checked={type.enabled} disabled={!!type.blocked} aria-label={t(type.enabled ? 'turnTypeOff' : 'turnTypeOn', { type: type.title })} onChange={onToggle} />
     </SettingsRow>
   );
 }

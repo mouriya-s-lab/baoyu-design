@@ -12,6 +12,8 @@
  */
 export type OpenArtifactsErrorCode =
   | 'invalid_argument'
+  /** What an app that carries Open Artifacts says it offers (`host.json`) does not read, or is not for this home. */
+  | 'invalid_host'
   | 'not_found'
   | 'unauthorized'
   | 'not_granted'

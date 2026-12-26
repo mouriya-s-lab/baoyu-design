@@ -104,6 +104,7 @@ import { MediaFailure, programOf, runMediaCommand, type MediaProgram } from './c
 import { applyMediaSet, mediaKeyOf, mediaLabelOf, mediaSourceFrom, mediaSourceName, mediaSourceView, readMedia, remoteOf, removeMediaSource, writeMedia } from './config.ts';
 import { findProviders, installProviders, providersState, type ProvidersFound } from './package.ts';
 import { removeRunFolder } from '../models/cli/process.ts';
+import { personStep } from '../person-step.ts';
 import type { MediaLinks } from './links.ts';
 import { describeToolSource, runToolSource, toolSourceProblem, type MediaToolHost } from './tool-source.ts';
 import type { MediaFetchOptions } from './tool-fetch.ts';
@@ -111,6 +112,8 @@ import { clipInputs, clipUnits, degradeClip, finishClips, isClipRequest, namedCl
 
 /** How long what a source says it can do is kept, ms. */
 const DESCRIBE_KEEP_MS = 10 * 60_000;
+/** Where the person sets up a source: ours ({@link MEDIA_SETUP}), or the app's that carries Open Artifacts. */
+const mediaSetup = (): string => personStep('settings', 'set up speech, transcription, image, music, sound-effect and video sources', MEDIA_SETUP);
 /** How long `describe` may take, ms. */
 const DESCRIBE_TIMEOUT_MS = 30_000;
 /** How long a test call may take, ms. */
@@ -533,7 +536,7 @@ export class MediaService {
       if (!name || !source) {
         const apps = this.#adapters().filter((a) => adapterMediaKinds(a.caps).includes(kind)).map((a) => a.title);
         const also = apps.length ? ` An artifact made in ${some(apps)} is answered by that app.` : '';
-        return { kind, source: null, available: false, reason: `No source is set up for ${kind}. ${MEDIA_SETUP}${also}`, limit: limits[kind] };
+        return { kind, source: null, available: false, reason: `No source is set up for ${kind}. ${mediaSetup()}${also}`, limit: limits[kind] };
       }
       if (source.tool) {
         const problem = toolSourceProblem(source, this.#o.tools, 'status');
@@ -562,7 +565,7 @@ export class MediaService {
     const config = this.#config();
     const limits = mediaLimitsOf(config);
     const prefer = mediaPrefersOf(config);
-    const out = { setup: MEDIA_SETUP, prefer } as MediaOffers;
+    const out = { setup: mediaSetup(), prefer } as MediaOffers;
     if (options.agent !== undefined) {
       const own = options.agent?.kinds ?? [];
       if (options.agent && own.length) out.app = { name: options.agent.name, title: options.agent.title, kinds: [...own] };
@@ -703,7 +706,7 @@ export class MediaService {
       throw new MediaFailure('no_source', `No source makes ${kind} on this computer.`, {
         fix: names.length
           ? `Ask the person to make one of ${names.join(', ')} the ${kind} source (Settings → Models, or open-artifacts media use ${kind} <name>).`
-          : `Ask the person to set one up. ${MEDIA_SETUP}`,
+          : `Ask the person to set one up. ${mediaSetup()}`,
       });
     }
     if (choice.missing) {

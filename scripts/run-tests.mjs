@@ -66,6 +66,7 @@ export function discoverTestFiles(root = repoRoot) {
     [path.join(root, 'examples', 'host-plugins'), '.test.mjs'],
     [path.join(root, 'examples', 'harness-node'), '.test.mjs'],
     [path.join(root, 'examples', 'harness-stdio'), '.test.mjs'],
+    [path.join(root, 'examples', 'host-app'), '.test.mjs'],
     [path.join(root, 'plugins', 'pi', 'test'), '.test.ts'],
     [path.join(root, 'plugins', 'opencode', 'test'), '.test.ts'],
     [path.join(root, 'plugins', 'omp', 'test'), '.test.ts'],

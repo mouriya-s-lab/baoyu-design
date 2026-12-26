@@ -484,7 +484,7 @@
   "restrictedNoticeNone": "Executa com restrição: foi feito com o modelo de outra pessoa, então acessa só os próprios arquivos.",
   "restrictedLift": "Remover restrição…",
   "restrictedConfirmTitle": "Remover a restrição de {title}?",
-  "restrictedConfirmBody": "A página dele passará a funcionar como uma página feita por você: pode acessar qualquer site e usar tudo o que uma página pode usar. Remova só se você confia no modelo {name}.",
+  "restrictedConfirmBody": "Ele passará a funcionar como um artefato feito por você: seus scripts podem acessar qualquer site e usar tudo o que os seus podem usar. Remova só se você confia no modelo {name}.",
   "restrictedConfirm": "Remover restrição",
   "restrictedFailed": "Não foi possível remover a restrição: {error}",
   "madeWithTemplate": "Feito com o modelo {name}",

@@ -101,7 +101,8 @@ agent 用自己的文件工具写作品的文件。多数 agent 应用只让这�
 ### 你的文件
 
 `~/.agents/open-artifacts/settings.json`（设置了 `$OPEN_ARTIFACTS_HOME` 时是 `$OPEN_ARTIFACTS_HOME/settings.json`）保存你在
-这台电脑上对所有应用和项目的设置。里面只有你改过的内容。和作品位置有关的键：
+这台电脑上对所有应用和项目的设置。里面只有你改过的内容。把 Open Artifacts 做进自己产品的应用有它自己的主目录和自己的
+`settings.json`；这个应用决定的事（类型、市场、文件夹）优先于那个文件（[说明](integrating/host-app.zh-CN.md)）。和作品位置有关的键：
 
 | 键 | 默认 | 含义 |
 | --- | --- | --- |

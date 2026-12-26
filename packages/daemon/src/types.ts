@@ -41,12 +41,18 @@ import {
   type TypeScope,
   BUILTIN_TYPE_IDS,
   galleryOf,
+  hostRefusal,
+  hostTemplate,
   inputsOf,
   isMediaKind,
   isTemplateManifest,
+  starterFolderOf,
   templateBases,
+  type EmbeddingHost,
+  type HostRefusal,
   type MediaKind,
 } from '@openartifactsai/protocol';
+import { currentHost, folderBringsCode } from './embedding-host.ts';
 import { files, readJson } from './paths.ts';
 
 /** Type ids the built-in root may provide in this release (kept in the protocol: a site refuses them too). */
@@ -187,6 +193,11 @@ export interface TypeInfo {
    * nothing opens, serves or runs it; an artifact made with it is an artifact of its base.
    */
   base: string[];
+  /**
+   * The bases its manifest names. {@link base} may hold fewer (those the host of this home offers), and a starter's folder
+   * goes by how many the manifest names.
+   */
+  declaredBase: string[];
   /** A template's `starter` as its manifest writes it (null: the default, `starter/`). */
   starter: string | null;
   /** What the type asks for when an artifact of it starts (`inputs`, well formed and cut to the limits). */
@@ -201,9 +212,21 @@ export interface TypeInfo {
 /** True for a template: a type with `base` (no page of its own; its artifacts are artifacts of its base). */
 export const isTemplateType = (type: Pick<TypeInfo, 'runtime'> | null | undefined): boolean => type?.runtime === 'template';
 
+/**
+ * Whether a listed type counts as on this computer. One in a folder the app that carries Open Artifacts does not use
+ * (`types.local` false in `host.json`) does not: it is listed with the reason, and never stands in for another.
+ */
+export const isHere = (type: Pick<ListedType, 'blocked'>): boolean => type.blocked?.code !== 'local';
+
+/** `types` with those that count ({@link isHere}) first, for a search by uid: one that does not is found only alone. */
+export const hereFirst = (types: readonly ListedType[]): ListedType[] => [...types.filter(isHere), ...types.filter((t) => !isHere(t))];
+
 /** A type as {@link TypeRegistry.list} returns it. */
 export interface ListedType extends TypeInfo {
+  /** Neither turned off in the settings nor {@link blocked}. */
   enabled: boolean;
+  /** Why the app that carries Open Artifacts does not offer it (`embedding-host.ts`), or null. */
+  blocked: HostRefusal | null;
   /** Scope of the root whose type of the same id wins over this one. */
   shadowedBy: TypeScope | null;
 }
@@ -438,6 +461,7 @@ export function readTypeFolder(dir: string, where: TypeRoot): TypeInfo | null {
     openArtifacts: m.openArtifacts && typeof m.openArtifacts === 'object' ? m.openArtifacts : {},
     problems,
     base: bases,
+    declaredBase: bases,
     starter: template ? str(m.starter) : null,
     inputs: inputsOf(m),
     gallery: galleryOf(m),
@@ -487,6 +511,8 @@ export interface TypeRegistryOptions {
   builtinDir?: string | null;
   /** The installed root; `null` turns it off. Default `files.installedTypes()` (`$OPEN_ARTIFACTS_INSTALLED_TYPES`). */
   installedDir?: string | null;
+  /** What the app that carries Open Artifacts here offers. Default: this home's `host.json`. */
+  host?: () => EmbeddingHost | null;
 }
 
 /** Reads the type roots and watches them. Emits `changed` (debounced) when a root changes. */
@@ -494,12 +520,14 @@ export class TypeRegistry extends EventEmitter<{ changed: [] }> {
   private readonly settings: () => OpenArtifactsSettings;
   private readonly builtinDir: string | null;
   private readonly installedDir: (() => string) | null;
+  private readonly host: () => EmbeddingHost | null;
   private readonly watchers = new Map<string, FSWatcher>();
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(settings: () => OpenArtifactsSettings, options: TypeRegistryOptions = {}) {
     super();
     this.settings = settings;
+    this.host = options.host ?? currentHost;
     this.builtinDir = options.builtinDir === undefined ? defaultBuiltinTypesDir() : options.builtinDir;
     const installed = options.installedDir;
     this.installedDir = installed === null ? null : installed === undefined ? files.installedTypes : () => installed;
@@ -547,19 +575,34 @@ export class TypeRegistry extends EventEmitter<{ changed: [] }> {
     return out;
   }
 
-  /** Every type visible from `workspace`; shadowed ones only with `includeShadowed`. */
+  /**
+   * Every type visible from `workspace`; shadowed ones only with `includeShadowed`. One the host does not offer is listed
+   * with the reason ({@link ListedType.blocked}) and never hides one of the same id below it; a template is listed as the
+   * host offers it (`hostTemplate`).
+   */
   list(workspace?: string | null, options: { includeShadowed?: boolean } = {}): ListedType[] {
     const disabled = new Set(this.settings().disabledTypes ?? []);
+    const host = this.host();
+    const found = this.roots(workspace).flatMap((where) => this.scanRoot(where).map((type) => ({ type, blocked: this.blockedBy(host, type) })));
+    const offered = new Set(found.filter((f) => !f.blocked).map((f) => f.type.id));
     const seen = new Map<string, TypeScope>();
     const all: ListedType[] = [];
-    for (const where of this.roots(workspace)) {
-      for (const type of this.scanRoot(where)) {
-        const shadowedBy = seen.get(type.id) ?? null;
-        if (!shadowedBy) seen.set(type.id, type.scope);
-        if (!shadowedBy || options.includeShadowed) all.push({ ...type, enabled: !disabled.has(type.id), shadowedBy });
-      }
+    for (const { type, blocked } of found) {
+      // The one that counts for an id: the first the host offers, else (none is) the first there is.
+      const passed = blocked !== null && offered.has(type.id);
+      const shadowedBy = seen.get(type.id) ?? (passed ? found.find((f) => f.type.id === type.id && !f.blocked)!.type.scope : null);
+      if (!shadowedBy) seen.set(type.id, type.scope);
+      if (shadowedBy && !options.includeShadowed) continue;
+      all.push({ ...hostTemplate(host, type), enabled: !blocked && !disabled.has(type.id), blocked, shadowedBy });
     }
     return all;
+  }
+
+  private blockedBy(host: EmbeddingHost | null, type: TypeInfo): HostRefusal | null {
+    if (!host) return null;
+    const asks = host.types?.thirdParty === 'scriptless' && type.scope === 'installed' && type.base.length > 0;
+    const scripts = asks ? folderBringsCode(type.dir, type.base, type.base.map((b) => starterFolderOf({ base: type.declaredBase, ...(type.starter ? { starter: type.starter } : {}) }, b))) : undefined;
+    return hostRefusal(host, { id: type.id, scope: type.scope, base: type.base, ...(scripts === undefined ? {} : { scripts }) });
   }
 
   /** The visible type of an id, or `null`. */

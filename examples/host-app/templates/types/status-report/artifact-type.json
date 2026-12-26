@@ -1,0 +1,14 @@
+{
+  "slug": "status-report",
+  "uid": "0f6f1c52-1a3e-4c55-8f1d-7f0f4f7f6a02",
+  "name": "Status report",
+  "title": "Status report",
+  "description": "What was done, what is next and what is stuck, in one page.",
+  "summary": "What was done, what is next and what is stuck, in one page.",
+  "category": "Documents",
+  "version": "1.0.0",
+  "author": { "name": "My App" },
+  "base": "docs",
+  "skill": "SKILL.md",
+  "intents": ["status report"]
+}

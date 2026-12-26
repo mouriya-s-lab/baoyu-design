@@ -22,6 +22,7 @@ import {
   type SendTargetConfig,
 } from '@openartifactsai/protocol';
 import { CHILD_ENV, childEnv, PROGRAM_OUTPUT_MB, programOf, runProgram, type ProgramEnd } from '../media/command.ts';
+import { placeName } from '../person-step.ts';
 import { sendNotesOf } from './files.ts';
 import { SendFailure, type SendContext, type SendJob, type SendOutcome, type SendProvider } from './provider.ts';
 
@@ -135,7 +136,7 @@ function answerOf(end: ProgramEnd, what: { label: string; limitMs: number; log(l
   if (outcome.reason === 'timeout') throw new SendFailure('timeout', `${label} took longer than ${Math.round(what.limitMs / 1000)} seconds; it was stopped.`);
   if (outcome.reason === 'overflow') throw new SendFailure('upstream_error', `${label} wrote more than ${PROGRAM_OUTPUT_MB} MB to its standard output; it was stopped.`);
   if (outcome.reason === 'spawn_error') {
-    throw new SendFailure('upstream_error', `${label} could not be started.`, { fix: "Check the program's path in Settings → Send targets.", ...(outcome.error ? { log: outcome.error.message } : {}) });
+    throw new SendFailure('upstream_error', `${label} could not be started.`, { fix: `Check the program's path in ${placeName('settings', 'Settings → Send targets')}.`, ...(outcome.error ? { log: outcome.error.message } : {}) });
   }
   if (answer?.error !== undefined) {
     const error = isRecord(answer.error) ? answer.error : {};

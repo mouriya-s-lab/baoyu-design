@@ -147,6 +147,10 @@ function validCaps(value: unknown): AdapterCaps | null {
         // without it, it is left out, not refused.
         caps.sessions = { ...(field.start !== undefined ? { start: field.start as boolean } : {}), ...(field.start === true && field.models !== undefined ? { models: field.models as boolean } : {}) };
         break;
+      case 'installs':
+        if (typeof field !== 'boolean') return null;
+        caps.installs = field;
+        break;
       default:
         return null;
     }

@@ -37,6 +37,7 @@ import {
   type SendTestResult,
 } from '@openartifactsai/protocol';
 import type { PersonAct } from './agent-session.ts';
+import { placeName } from './person-step.ts';
 import { sendNoteText } from './send/files.ts';
 
 /** What the command is given by the CLI. */
@@ -130,7 +131,7 @@ function secretWords(target: SendTargetView): string {
 /** The targets as lines. */
 export function sendTargetsText(list: SendListResponse): string {
   if (!list.targets.length) {
-    return `Nothing is set up to send to yet. Add a place in Settings → Send targets on the home page, or: open-artifacts send targets add <name> --provider ${list.providers.map((p) => p.id).join('|') || '<p>'} …`;
+    return `Nothing is set up to send to yet. Add a place in ${placeName('settings', 'Settings → Send targets on the home page')}, or: open-artifacts send targets add <name> --provider ${list.providers.map((p) => p.id).join('|') || '<p>'} …`;
   }
   return list.targets
     .map((target) => {

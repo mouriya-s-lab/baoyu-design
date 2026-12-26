@@ -78,6 +78,7 @@ import {
 } from '@openartifactsai/protocol';
 import type { FolderStore } from './folders.ts';
 import type { LinkHub } from './link.ts';
+import { personDecides, personStep } from './person-step.ts';
 import { projectMatcher } from './project.ts';
 import type { SiteEntry, SiteRegistry } from './sites.ts';
 import type { ArtifactStore } from './store.ts';
@@ -169,7 +170,7 @@ const now = (): string => new Date().toISOString();
 const asError = (error: unknown): OpenArtifactsError => (error instanceof OpenArtifactsError ? error : new OpenArtifactsError((error as OpenArtifactsError)?.code ?? 'error', message(error)));
 
 const notGranted = (what: string): OpenArtifactsError =>
-  new OpenArtifactsError('not_granted', `${what} is for the person to decide: they run open-artifacts folder in their own terminal, or use the Library.`, { status: 403 });
+  new OpenArtifactsError('not_granted', personDecides(`${what} is`, 'sharing', 'run open-artifacts folder in their own terminal, or use the Library'), { status: 403 });
 
 const notFolder = (id: unknown): OpenArtifactsError => new OpenArtifactsError(FOLDER_ERRORS.notFound, `No folder ${JSON.stringify(id)}.`, { status: 404, fix: 'open-artifacts folder list shows the folders.' });
 
@@ -620,7 +621,7 @@ export class FolderShares {
     if (!this.o.sites.sharing().enabled) {
       throw new OpenArtifactsError(WEB_SHARE_DISABLED, 'Sharing to the web is turned off on this computer (sharing.enabled is false).', {
         status: 403,
-        fix: 'The person turns it on in the settings (Sharing), or runs open-artifacts config set sharing.enabled true.',
+        fix: personStep('settings', 'turn it on', 'The person turns it on in the settings (Sharing), or runs open-artifacts config set sharing.enabled true.'),
       });
     }
     const off = this.o.sites.disabled(entry);
