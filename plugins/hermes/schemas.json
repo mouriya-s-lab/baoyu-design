@@ -174,7 +174,7 @@
        "type": "object",
        "additionalProperties": true
       },
-      "description": "sync: [{path, use: \"mine\" | \"site\" | \"both\"}], one for each conflict the last sync listed, with a use its offers name: mine keeps this computer's file (also one you joined by hand at that path), site takes the site's, both keeps each as an item of its own."
+      "description": "sync: [{path, use: \"mine\" | \"site\" | \"both\"}], one for each conflict the last sync listed, with a use its offers name: mine keeps this computer's file (also one you joined by hand at that path), site takes the site's, both keeps each as an item of its own. The path \"all\" answers every one that is left, a file's path every one in that file."
      },
      "mode": {
       "type": "string",

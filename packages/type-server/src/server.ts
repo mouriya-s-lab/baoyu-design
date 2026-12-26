@@ -80,7 +80,7 @@ import {
 } from '@openartifactsai/runtime/http-api';
 import { agentPaths, agentStatus, askedAt, ASKING_MAX_MS, clearAsking, drainFolderInbox, forgetPresence, markAsking, normalizeRequest, readEdits, sameSession, sendToAgent, settleTaken } from './agent.ts';
 import { runCheck } from './project-check.ts';
-import type { ActionRequest, TypeServerHealth, OpenResult as OpenArtifactsOpenResult, SelectionSnapshot, WakeSender } from '@openartifactsai/protocol';
+import type { ActionRequest, TypeServerHealth, OpenResult as OpenArtifactsOpenResult, SelectionSnapshot, StoreApplyRequest, StoreApplyResult, WakeSender } from '@openartifactsai/protocol';
 import type { TypeApi, TypeApiLike } from '@openartifactsai/server-sdk';
 import { docSha256 } from '@openartifactsai/server-sdk/db';
 import { agentView } from '@openartifactsai/server-sdk/comments';
@@ -93,6 +93,7 @@ import { TYPES, contentDirOf, historyTracksOf, isTypeName, type TypeName } from 
 import { motionUploadNext, motionUploadProblem } from './motion.ts';
 import { ARM_RESCAN_MS, DbHost, threadRequestText, toHttpError } from './db-host.ts';
 import { HISTORY_AGENT, HistoryHost, personOf } from './history-host.ts';
+import { applyStore, isStoreAction, runStoreAction, storeTakes, type StoreTarget } from './store-sync.ts';
 import { isHistoryAction, keptVersion, runHistoryAction, writeVersionCopy, type HistoryTarget } from './history-agent.ts';
 import { findChrome, snapshotPage, snapshotPreview, type SnapshotRequest } from './snapshot.ts';
 import { previewData } from './preview-data.ts';
@@ -641,6 +642,8 @@ class OpenArtifacts {
   listing: FileListing = {};
   /** When the agent (or anyone outside the page) last changed a file. */
   externalAt = 0;
+  /** A sync's files are being put in its doc or workbook: nobody here is their author, and whoever syncs tells of them. */
+  isSyncing = false;
   /** Last agent status sent. */
   agent: AgentStatus = { available: false, busy: false, name: 'Agent' };
   /** The place the agent last asked these pages to show. */
@@ -718,6 +721,23 @@ class OpenArtifacts {
   }
 }
 
+/** What a host's task may do in its turn ({@link TypeServer.exclusive}) with the files only the type server writes. */
+export interface ArtifactTurn {
+  /** The doc or workbook in the artifact's folder `root`; null when the artifact's type keeps neither. */
+  store(root: string): Promise<TurnStore | null>;
+}
+
+/** A doc or workbook, as a host that got files of it joined with another copy's puts them in place. */
+export interface TurnStore {
+  /** Whether a path of the artifact is one of its files, and none that a copy keeps for itself. */
+  takes(path: string): boolean;
+  /**
+   * `STORE_ACTIONS.apply`: done when it returns, its pages told and the daemon not. For files it cannot take it throws an
+   * {@link HttpError}, with nothing written.
+   */
+  apply(request: StoreApplyRequest): StoreApplyResult;
+}
+
 /** A running type server. */
 export interface TypeServer {
   readonly server: Server;
@@ -755,7 +775,7 @@ export interface TypeServer {
    * Runs `task` in its turn among what the pages and actions of artifact `id` do to its files: none of them checks or
    * writes one meanwhile. At once when it is not open. For a host that writes the files itself.
    */
-  exclusive<T>(id: string, task: () => Promise<T>): Promise<T>;
+  exclusive<T>(id: string, task: (turn: ArtifactTurn) => Promise<T>): Promise<T>;
   /**
    * The agent's presence for artifact `id` (or every artifact) changed at the host (`daemon.presence`): forgets the
    * kept answer and tells the open pages. A host in `watch: 'events'` mode calls it, having no status timer.
@@ -1132,6 +1152,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
       },
       emit: (frame, except) => {
         emit(artifact, 'doc', frame, except);
+        if (artifact.isSyncing) return;
         if (frame.kind === 'project' && artifact.title !== frame.project.name) {
           artifact.title = frame.project.name;
           void reportTouch(daemon, artifact.id, '', ['doc/doc.json'], artifact.title);
@@ -2516,6 +2537,38 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
   /* Daemon routes                                                          */
   /* ---------------------------------------------------------------------- */
 
+  /** The doc or workbook in `root`, which `open` has open, for a sync's reserved actions; null when its type keeps neither. */
+  const storeTargetOf = (type: TypeName | null, root: string, open: OpenArtifacts | undefined): StoreTarget | null => {
+    const store = type && hosted.has(type) ? TYPES[type].store : null;
+    if (store !== 'doc' && store !== 'workbook') return null;
+    return { store, root, doc: open?.doc ?? undefined, sheet: open?.sheet ?? undefined, workspace: open?.workspace, hosted: !!hosting, log };
+  };
+  const storedTitle = (open: OpenArtifacts): string => open.sheet?.title ?? open.doc?.title ?? open.title;
+
+  /** {@link ArtifactTurn.store} of artifact `id`. It may be opened between the two calls. */
+  const storeInTurn = async (id: string, root: string): Promise<TurnStore | null> => {
+    const type = byId.get(id)?.type ?? (await detectType(root));
+    const kept = storeTargetOf(type, root, undefined);
+    if (!kept) return null;
+    return {
+      takes: (path) => storeTakes(kept.store, path),
+      apply(request) {
+        const open = byId.get(id);
+        if (open) open.isSyncing = true;
+        try {
+          return applyStore(open ? storeTargetOf(type, open.root, open)! : kept, request);
+        } catch (error) {
+          throw toHttpError(error);
+        } finally {
+          if (open) {
+            open.isSyncing = false;
+            open.title = storedTitle(open);
+          }
+        }
+      },
+    };
+  };
+
   /**
    * Reserved actions include local card previews and the ArtifactData and ArtifactComments tools.
    * `open-artifacts.db.*` is answered by db-backed types,
@@ -2540,6 +2593,27 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
       const target: HistoryTarget = { root, type, host: open?.history ?? null, ...(open ? { run: <T>(task: () => Promise<T>) => open.run(task) } : {}) };
       try {
         return sendJson(res, 200, await runHistoryAction(name, target, args));
+      } catch (error) {
+        if (error instanceof HttpError) throw error;
+        throw toHttpError(error);
+      }
+    }
+    if (isStoreAction(name)) {
+      const target = storeTargetOf(type, root, open);
+      if (!target) throw new HttpError(404, 'unknown_action', `No action ${name}: this server keeps no doc and no workbook in ${root}.`);
+      const run = async () => {
+        // An apply is through before it gives way.
+        if (open) open.isSyncing = !hosting && args.home === true;
+        try {
+          return await runStoreAction(name, target, args);
+        } finally {
+          if (open) open.isSyncing = false;
+        }
+      };
+      try {
+        const answer = await (open ? open.run(run) : run());
+        if (open) open.title = storedTitle(open);
+        return sendJson(res, 200, answer);
       } catch (error) {
         if (error instanceof HttpError) throw error;
         throw toHttpError(error);
@@ -2817,7 +2891,8 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
 
   /** `POST /__open-artifacts/actions/<name> {id, root, args}`: the agent's `call`. */
   const runAction = async (name: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    const body = await readJson<Partial<ActionRequest>>(req, 64 * 1024 * 1024);
+    // A sync hands over three versions of a doc or a workbook at once.
+    const body = await readJson<Partial<ActionRequest>>(req, (isStoreAction(name) ? 256 : 64) * 1024 * 1024);
     if (name.startsWith('open-artifacts.')) return runReserved(name, body, res);
     const sheetAction = isSheetsCommand(name) && SHEET_ACTIONS.some((action) => action.name === name);
     if (sheetAction || isDocAction(name)) {
@@ -3632,7 +3707,8 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
     },
     exclusive(id, task) {
       const open = byId.get(id);
-      return open ? open.run(task) : task();
+      const run = () => task({ store: (root) => storeInTurn(id, root) });
+      return open ? open.run(run) : run();
     },
     agentChanged(id) {
       if (daemon) forgetPresence(daemon, id);

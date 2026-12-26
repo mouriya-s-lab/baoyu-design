@@ -68,6 +68,7 @@ import {
   type PublishFile,
   type ReplicaMode,
   type ReplicaStatus,
+  type ReplicaConflict,
   type ReplicaSyncResult,
   type ReservedAction,
   type SessionRef,
@@ -129,7 +130,8 @@ import { AVAILABLE_MAX, availableFields, entriesShown, type AvailableEntry, type
 import { chosenTemplateNote, lastUsedByType, promptTypes, quickstartCandidates } from './template-discovery.ts';
 import { AUTHORING_GUIDE_URL, authoringGuide } from './template-authoring.ts';
 import { mcpPublishCheck } from './page-mcp.ts';
-import { conflictAnswersOf, conflictNext, conflictWords, localCopyNote, modeText, syncFix, syncText, syncUnsettled } from './replica-text.ts';
+import { conflictAnswersOf, conflictNext, conflictWords, localCopyNote, modeText, shortened, syncFix, syncText, syncUnsettled } from './replica-text.ts';
+import { partOf } from './replica/parts.ts';
 import type { Replicas } from './replica/types.ts';
 import { isHere, isPageType, isTemplateType, siteRefusal, skillBody, typeLocation, type ListedType, type TypeInfo, type TypeRegistry } from './types.ts';
 import {
@@ -161,6 +163,9 @@ const MAX_READ = 256 * 1024;
 const MAX_READ_TOTAL = 1024 * 1024;
 /** Files one read of `paths` takes. */
 const MAX_PATHS = 50;
+/** Conflicts a sync's result lists, and the characters of each side it says of one in a doc or a workbook. */
+const CONFLICTS_SHOWN = 40;
+const PART_WORDS_MAX = 400;
 /** Files a listing shows. */
 const MAX_LIST = 400;
 /** Largest file a listing gives the sha256 of. */
@@ -639,7 +644,7 @@ export interface ToolsOptions {
    */
   touched?: (caller: SessionRef, id: string) => void;
   /** The local copies of published artifacts (`replica/`). */
-  replicas?: Pick<Replicas, 'isLocal' | 'status' | 'sync' | 'setMode'>;
+  replicas?: Pick<Replicas, 'isLocal' | 'status' | 'sync' | 'setMode' | 'version'>;
   /** Changes how a published artifact is worked on, as the daemon's own route does. Default: `replicas.setMode`. */
   setReplicaMode?: (id: string, mode: ReplicaMode) => Promise<ReplicaStatus>;
   /**
@@ -2543,6 +2548,16 @@ export class Tools {
     return this.syncResult(record.id, result!, { turned, kept: turns && !turned });
   }
 
+  /** What each side has in a conflict's place in a doc or a workbook, where the files are too much to read for it. */
+  private partWords(id: string, conflict: ReplicaConflict): { here?: string | null; there?: string | null } {
+    if (partOf(conflict.path) === null) return {};
+    const words = (side: 'local' | 'site'): string | null => {
+      const version = this.o.replicas!.version(id, conflict.path, side);
+      return version ? version.text && shortened(version.text, PART_WORDS_MAX) : '';
+    };
+    return { here: words('local'), there: words('site') };
+  }
+
   /** What `sync` answers. `turned`: the mode changed; `kept`: it was asked to and did not. */
   private syncResult(id: string, result: ReplicaSyncResult, mode: { turned: boolean; kept: boolean }): ToolCallResult {
     const { status } = result;
@@ -2562,16 +2577,18 @@ export class Tools {
       ...(status.state === 'conflict'
         ? {
             root: record.root,
-            conflicts: status.conflicts.map((conflict) => ({
+            conflicts: status.conflicts.slice(0, CONFLICTS_SHOWN).map((conflict) => ({
               path: conflict.path,
               ...(conflict.label ? { label: conflict.label } : {}),
               kind: conflict.kind,
               what: conflictWords(conflict, status.siteName),
               ...(conflict.fields?.length ? { fields: conflict.fields } : {}),
+              ...this.partWords(id, conflict),
               files: conflict.files,
               offers: conflict.offers,
             })),
-            next: conflictNext(id),
+            ...(status.conflicts.length > CONFLICTS_SHOWN ? { more_conflicts: status.conflicts.length - CONFLICTS_SHOWN } : {}),
+            next: conflictNext(id, status.conflicts),
           }
         : {}),
       ...(fix ? { error: { code: status.error?.code ?? status.state, message: summary, fix } } : {}),

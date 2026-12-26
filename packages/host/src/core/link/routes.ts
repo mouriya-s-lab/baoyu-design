@@ -18,7 +18,7 @@
  *
  * `changes` is for a computer that keeps its own copies and holds no stream open: the artifacts changed since it asked
  * last and the events it has not had, from the catalog alone (`changes.ts`). `files` takes `atomic` for it (all or
- * nothing) and `by`: with either, the change is told to the person's other computers, as the person's or the agent's. A
+ * nothing; then also a doc's or a workbook's files, joined with what is here) and `by`: with either, the change is told to the person's other computers, as the person's or the agent's. A
  * request with neither (an older daemon's) is told to nobody.
  *
  * `import` takes a new id, or the id of an artifact the same person unpublished (in their trash): that one is
@@ -32,7 +32,7 @@
  * same scope, and `hello` says `features.folders`.
  */
 
-import { ARCHIVE_CONTENT_TYPE, ARTIFACT_ID, HISTORY_ACTIONS, LINK_AGENT_NAME_MAX, LINK_API_PREFIX, LINK_ROUTES, REQUEST_STATES, currentActionName, shellPath, withLegacyMarker, type ArtifactRequest, type LinkArtifact, type RequestState, type LinkArtifactSummary, type LinkArtifactsResult, type LinkFile, type LinkHello, type LinkFilesResult, type LinkManifest, type LinkWrite } from '@openartifactsai/protocol';
+import { ARCHIVE_CONTENT_TYPE, ARTIFACT_ID, HISTORY_ACTIONS, LINK_AGENT_NAME_MAX, LINK_API_PREFIX, LINK_ROUTES, REQUEST_STATES, STORE_ACTIONS, currentActionName, serverWrittenPath, shellPath, withLegacyMarker, type ArtifactRequest, type LinkArtifact, type RequestState, type LinkArtifactSummary, type LinkArtifactsResult, type LinkFile, type LinkHello, type LinkFilesResult, type LinkManifest, type LinkWrite } from '@openartifactsai/protocol';
 import type { ArtifactAgent } from '../catalog/catalog.ts';
 import { fileInDefaultFolder } from '../default-filing.ts';
 import { renameArtifact } from '../titles.ts';
@@ -64,6 +64,12 @@ const ACTION_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
  * unknown action itself.
  */
 export const LINK_REFUSED_ACTIONS: ReadonlySet<string> = new Set(['upload', 'snapshot', 'share', 'duplicate', 'import']);
+
+/**
+ * Actions only the site itself runs: it records its own writes in the version history, where nobody else names their
+ * author, and puts a joined doc or workbook in place for a `files` request, which checks more and tells of it.
+ */
+const SITE_ACTIONS: ReadonlySet<string> = new Set([HISTORY_ACTIONS.start, HISTORY_ACTIONS.record, STORE_ACTIONS.merge, STORE_ACTIONS.apply]);
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const invalid = (message: string): Error => httpError('invalid_argument', message, { status: 400 });
@@ -155,6 +161,7 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
         requests: 1,
         agents: 1,
         sync: 1,
+        stores: 1,
         ...(services.pages ? { pages: 1 as const } : {}),
         ...(services.siteTypes ? { types: 1 as const } : {}),
         ...(services.share ? { share: 1 as const, folders: 1 as const } : {}),
@@ -316,7 +323,11 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
       const writes = writesOf(body.writes);
       if (body.atomic !== undefined && typeof body.atomic !== 'boolean') throw invalid('atomic is true, or left out.');
       const atomic = body.atomic === true;
-      const results = await services.files.write(artifact.id, writes, LINK_AUTHOR, { atomic });
+      // A doc's version is the person's when all of the change is; the type server knows the owner by this id.
+      const stored = writes.filter((write) => serverWrittenPath(write.path));
+      const isPersons = stored.length > 0 && stored.every((write) => write.by === 'person');
+      const by = isPersons ? { id: LINK_PERSON, name: agent.user.name } : { id: agent.id, name: agent.label, agent: true as const };
+      const results = await services.files.write(artifact.id, writes, LINK_AUTHOR, atomic ? { atomic, by } : {});
       if (atomic && results.some((result) => 'conflict' in result)) return json({ results, refused: true } satisfies LinkFilesResult);
       const paths = results.filter((result) => !('conflict' in result)).map((result) => result.path);
       if (paths.length === 0) return json({ results } satisfies LinkFilesResult);
@@ -357,8 +368,7 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
       const action = typeof body.action === 'string' ? currentActionName(body.action) : body.action;
       if (typeof action !== 'string' || !ACTION_NAME.test(action)) throw invalid('action is the name of an action.');
       if (LINK_REFUSED_ACTIONS.has(action)) throw httpError('unsupported', `${action} is not available on a hosted server; run it on the working copy.`, { status: 400 });
-      // The site records its own writes in the version history; nobody else names their author.
-      if (action === HISTORY_ACTIONS.start || action === HISTORY_ACTIONS.record) throw invalid(`${action} is the site's own.`);
+      if (SITE_ACTIONS.has(action)) throw invalid(`${action} is the site's own.`);
       if (body.args !== undefined && body.args !== null && !isRecord(body.args)) throw invalid('args is an object.');
       const args = isRecord(body.args) ? body.args : {};
       return json(await services.action(artifact.id, action, args));

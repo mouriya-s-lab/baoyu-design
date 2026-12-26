@@ -90,7 +90,7 @@ with the site. On the library page of your computer and in Desktop:
 - **Sync all local copies**, the round arrow beside the search, syncs every one now and says how it went. It is there when
   you have a local copy.
 - **A card's menu** has **Sync now** and **Work live** for a local copy, and **Work on a local copy** for one you work on
-  live. Docs and Sheets say **Only live** there.
+  live. **Only live** there means that the site needs an update first, as some do for Docs and Sheets.
 - **Copy link** copies the address on the site, which other people can open.
 
 **Settings → Sharing** has when they sync: **Sync local copies by themselves**, and **Also check the sites** every so many

@@ -70,6 +70,8 @@ export interface StoredRemote {
   lastEventId: string | null;
   /** Where `link.changes` left off for the local copies of its artifacts (`replica/`); absent before the first time. */
   changesCursor?: string;
+  /** Its last `hello` said it takes Docs and Sheets edited on a computer (`features.stores`): known while it cannot be asked. */
+  stores?: true;
   /** Events handled whose acknowledgement the site has not taken yet: not handled again after a restart. */
   handledEvents?: string[];
   addedAt: string;

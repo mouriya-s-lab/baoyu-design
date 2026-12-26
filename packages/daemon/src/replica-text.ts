@@ -5,6 +5,8 @@
 
 import { artifactUrl, OpenArtifactsError, type ConflictAnswer, type ConflictChoice, type ReplicaConflict, type ReplicaStatus, type ReplicaSyncResult } from '@openartifactsai/protocol';
 import { personStep } from './person-step.ts';
+import { joinByHand } from './replica/conflicts.ts';
+import { partOf } from './replica/parts.ts';
 
 const CHOICES: readonly ConflictChoice[] = ['mine', 'site', 'both'];
 
@@ -13,12 +15,15 @@ const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n ==
 /** A sentence of someone else's words, ended. */
 const ended = (text: string): string => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
+/** Someone else's words, cut where they get long. */
+export const shortened = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max).trimEnd()}…` : text);
+
 /** `answers` as a request gives them; none when left out. */
 export function conflictAnswersOf(value: unknown): ConflictAnswer[] {
   if (value === undefined || value === null) return [];
   const bad = (problem: string): OpenArtifactsError =>
-    new OpenArtifactsError('invalid_argument', problem, { fix: 'answers: [{"path": "<a conflict\'s path>", "use": "mine" | "site" | "both"}], a use from that conflict\'s offers.' });
-  if (!Array.isArray(value)) throw bad('answers is a list, one answer for each conflict.');
+    new OpenArtifactsError('invalid_argument', problem, { fix: 'answers: [{"path": "<a conflict\'s path, or all>", "use": "mine" | "site" | "both"}], a use from that conflict\'s offers.' });
+  if (!Array.isArray(value)) throw bad('answers is a list, one answer for each conflict or one for all.');
   const seen = new Set<string>();
   return value.map((item, index) => {
     const { path, use } = (item && typeof item === 'object' ? item : {}) as { path?: unknown; use?: unknown };
@@ -42,6 +47,9 @@ export function conflictWords(conflict: Pick<ReplicaConflict, 'kind'>, siteName:
   }
 }
 
+/** How many places wait for a choice: files, or parts of a doc or a workbook. */
+const places = (conflicts: readonly ReplicaConflict[]): string => count(conflicts.length, conflicts.some((conflict) => partOf(conflict.path) !== null) ? 'place' : 'file');
+
 /** What still waits here to be sent, as a sentence. */
 function waitingText(status: ReplicaStatus): string {
   if (!status.changes) return 'Nothing here waits to be sent.';
@@ -58,7 +66,7 @@ export function syncText(result: ReplicaSyncResult): string {
   const handed = result.delivered ? ` ${count(result.delivered, 'comment or request', 'comments and requests')} from ${site} ${result.delivered === 1 ? 'was' : 'were'} handed to the artifact's agent.` : '';
   switch (status.state) {
     case 'conflict':
-      return `Nothing was sent to ${site}: ${count(status.conflicts.length, 'file')} changed on both sides in a way that cannot be joined without a choice.${handed}`;
+      return `Nothing was sent to ${site}: ${places(status.conflicts)} changed on both sides in a way that cannot be joined without a choice.${handed}`;
     case 'offline':
       return `${site} did not answer. ${waitingText(status)}${handed}`;
     case 'signed_out':
@@ -100,11 +108,14 @@ export function modeText(status: ReplicaStatus, reader: 'agent' | 'person' = 'ag
 }
 
 /** What to do about the conflicts of a sync, for an agent. */
-export function conflictNext(id: string): string {
+export function conflictNext(id: string, conflicts: readonly ReplicaConflict[]): string {
+  const parts = conflicts.some((conflict) => partOf(conflict.path) !== null);
   return (
     `For each conflict read its files (paths under root): base is the version both sides last had, local the one here, site the one there; null means that side has no such file. ` +
-    `When both changes fit together, write the joined file at the conflict's path and answer it with "mine". When choosing would drop what a person wrote, ask the person which to keep. ` +
-    `Then call Artifact {action: "sync", url: "${artifactUrl(id)}", answers: [{path, use}]} with an answer for every conflict; nothing is sent before. The artifact can be edited meanwhile.`
+    (parts ? 'A path with "#" is one place in a doc or a workbook, or a range of cells: here and there are what each side has in it (null: no words, "": nothing), and its files are the whole file it is in. ' : '') +
+    `When both changes fit together, ${joinByHand(conflicts)} and answer it with "mine". When choosing would drop what a person wrote, ask the person which to keep. ` +
+    `Then call Artifact {action: "sync", url: "${artifactUrl(id)}", answers: [{path, use}]} with an answer for every conflict; nothing is sent before. ` +
+    `${conflicts.length > 1 ? `The path "all" answers every one that is left${parts ? ', and the path of a file every one in it' : ''}. ` : ''}The artifact can be edited meanwhile.`
   );
 }
 

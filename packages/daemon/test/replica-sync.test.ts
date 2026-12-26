@@ -36,7 +36,7 @@ afterEach(() => {
 const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 const routes = (): string[] => host.requests.map((r) => `${r.method} ${r.route}`);
 
-test('a newly published artifact is a local copy; a Doc, a Sheet and a type whose server writes its files are not', async () => {
+test('a newly published artifact is a local copy; on a site that takes no Docs and Sheets from a computer, they are not', async () => {
   const id = await pc.publish('Fresh', { 'a.txt': 'one' });
   assert.equal(pc.record(id).remote?.mode, 'local');
   assert.equal(pc.status(id).state, 'synced');
@@ -45,7 +45,7 @@ test('a newly published artifact is a local copy; a Doc, a Sheet and a type whos
     const other = await pc.publish(type, { 'a.txt': 'one' }, type);
     assert.equal(pc.record(other).remote?.mode, undefined);
     assert.equal(pc.status(other).mode, 'live');
-    assert.equal(pc.status(other).localRefusal, 'type');
+    assert.equal(pc.status(other).localRefusal, 'site');
     await pc.hub.unpublish(pc.record(other));
   }
   await until(() => host.streamCount === 0);
@@ -191,6 +191,8 @@ test('a conflict sends nothing and touches no file until it is answered; other a
   const done = await pc.sync(id, { answers: [{ path: 'b.txt', use: 'mine' }, { path: 'c.txt', use: 'site' }] });
   assert.equal(done.status.state, 'synced');
   assert.deepEqual(done.status.conflicts, []);
+  // What a session was told and has not read yet has nothing to ask the person any more.
+  assert.equal(pc.messages().length, told);
   for (const [path, text] of [['a.txt', 'there'], ['b.txt', 'here'], ['c.txt', 'there']] as const) {
     assert.equal(pc.read(id, path), text);
     assert.equal(host.text(id, path), text);

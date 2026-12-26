@@ -10,6 +10,7 @@ export * from './anchors.ts';
 export * from './decisions.ts';
 export * from './decide-rules.ts';
 export * from './history.ts';
+export * from './merge.ts';
 export * from './export-source.ts';
 export * from './article.ts';
 export * from './plain-text.ts';

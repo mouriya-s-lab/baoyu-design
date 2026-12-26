@@ -3,8 +3,8 @@
 //
 //  (a) A published board nobody touches costs the site no Link request, though the daemon looks at its folder many
 //      times; a note written on the site still comes home, and one written in the folder still goes there.
-//  (b) A doc whose words were typed on this computer's page while the site was away: the site's version comes back when
-//      it does (the site keeps docs), what was typed is kept in the folder, and the session is told.
+//  (b) A live doc whose words were typed on this computer's page while the site was away: the site's version comes back
+//      when it does (only the site writes it), what was typed is kept in the folder, and the session is told.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -73,10 +73,12 @@ describe('a published artifact while its site is idle or away', { skip: skip() }
     await page.close();
   });
 
-  it('words typed in a doc on this computer while its site was away are kept, and the session is told', T, async () => {
+  it('words typed in a live doc on this computer while its site was away are kept, and the session is told', T, async () => {
     const { computer, site } = ctx;
     const { id, folder } = await computer.adopt(sample('docs', 'review'), 'docs', 'away-doc');
     await computer.ok(['publish', folder]);
+    // Live: only the site writes it. In a local copy the words typed here are joined with the site's.
+    await computer.ok(['sync', id, '--live']);
     const [tab] = fs.readdirSync(path.join(folder, 'doc', 'tabs'));
     const file = path.join(folder, 'doc', 'tabs', tab);
     const siteText = fs.readFileSync(file, 'utf8');

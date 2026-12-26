@@ -19,7 +19,6 @@ import {
   OpenArtifactsError,
   artifactUrl,
   linkSynced,
-  serverWrittenPath,
   sharingOf,
   type ArtifactRecord,
   type ArtifactRemote,
@@ -28,28 +27,32 @@ import {
   type OpenArtifactsSettings,
   type RemoteErrorCode,
   type ReplicaMode,
+  type ReplicaSide,
   type ReplicaState,
   type ReplicaStatus,
   type ReplicaSyncResult,
+  type ReplicaVersionText,
   type WakeRequestItem,
   type WakeThread,
 } from '@openartifactsai/protocol';
 import { readZip } from '@openartifactsai/server-sdk/zip';
 import type { Inbox } from '../inbox.ts';
 import { FolderEtags, etagNow, etagOf } from '../link-files.ts';
-import { SERVER_STORES, type LinkHub, type LocalCopies, type SiteNews } from '../link.ts';
+import type { LinkHub, LocalCopies, SiteNews } from '../link.ts';
 import { inside, writeFileAtomic } from '../paths.ts';
 import { remoteErrorCode } from '../remote.ts';
 import { sessionKeyOf, type ArtifactStore } from '../store.ts';
 import type { TypeInfo } from '../types.ts';
 import { UNOWNED_KEY } from '../wake.ts';
 import { ABOUT_PATH } from './about.ts';
-import { conflictNote } from './conflicts.ts';
+import { conflictNames, conflictNote, conflictsAt, isConflictNote, readVersion, shownConflicts, wordsIn } from './conflicts.ts';
 import { isLocalCopy } from './mode.ts';
 import { pullArtifact, type PullOptions } from './pull.ts';
+import { partOf } from './parts.ts';
 import { SiteWatch, type Asked } from './site.ts';
-import { ReplicaStore, newCopyState, whenFree, type CopyState } from './store.ts';
-import { HalfWritten, SyncStopped, changedHere, keptOf, syncCopy, unfinished, type SyncDone, type SyncedCopy } from './sync.ts';
+import { hasServerStore, pathsOf, type StoreActions } from './stores.ts';
+import { ReplicaStore, newCopyState, whenFree, type CopyState, type KeptAnswer, type KeptConflict } from './store.ts';
+import { HalfWritten, NotTaken, SyncStopped, carriedIn, changedHere, keptOf, syncCopy, unfinished, type SyncDone, type SyncedCopy } from './sync.ts';
 import type { MergeFiles, Replicas, SyncReason } from './types.ts';
 
 type Published = ArtifactRecord & { remote: ArtifactRemote };
@@ -113,9 +116,11 @@ export const replicaTimes = (): ReplicaTimes => ({
 export interface ReplicaOptions {
   hub: LinkHub;
   store: ArtifactStore;
-  inbox: Pick<Inbox, 'append' | 'peek'>;
+  inbox: Pick<Inbox, 'append' | 'peek' | 'takeWhere'>;
   settings: () => OpenArtifactsSettings;
   merge: MergeFiles;
+  /** Joins and writes the files of a doc or a workbook, on the artifact's type server. */
+  stores: StoreActions;
   /** The artifact's type here, `null` when it is not installed. */
   typeOf: (record: ArtifactRecord) => TypeInfo | null;
   /**
@@ -124,8 +129,6 @@ export interface ReplicaOptions {
    * `unsupported`.
    */
   history?: (record: ArtifactRecord, action: string, args: Record<string, unknown>) => Promise<unknown>;
-  /** Has the type server read the artifact's folder anew: called after a sync when the type reads its store only once. */
-  reopenPage?: (record: ArtifactRecord) => Promise<unknown>;
   /** What {@link ReplicaService.pull} needs of the daemon: its types, and where a new artifact goes. */
   pull?: Pick<PullOptions, 'types' | 'place' | 'workspace'>;
   /** What the person calls the site; default: its host name. */
@@ -169,6 +172,8 @@ interface Copy extends SyncedCopy {
   soon: { timer: Timer; due: number } | undefined;
   retry: Timer | undefined;
   attempt: number;
+  /** The site takes nothing of it until something changes ({@link NotTaken}). */
+  notTaken: boolean;
   /** Since when a file here is half written ({@link HalfWritten}): what waits is this computer's to mend. */
   halfSince: number | null;
   running: Promise<SyncDone> | null;
@@ -180,7 +185,11 @@ interface Copy extends SyncedCopy {
 }
 
 const message = (error: unknown): string => (error as Error)?.message ?? String(error);
-const answered = (copy: SyncedCopy, path: string): boolean => copy.state.answers.some((answer) => answer.path === path);
+/** The conflicts with no answer yet. */
+function unanswered(copy: SyncedCopy): KeptConflict[] {
+  const answered = new Set(copy.state.answers.map((answer) => answer.path));
+  return copy.state.conflicts.filter((conflict) => !answered.has(conflict.path));
+}
 const mendFirst = (code: RemoteErrorCode): string => (code === 'unreachable' ? 'Try again once the site is reachable.' : code === 'signed_out' ? 'Sign in to the site again, then try again.' : 'Try again once that is mended.');
 const aboutOf = (record: ArtifactRecord): string => JSON.stringify([record.title, record.capabilities ?? null]);
 
@@ -263,10 +272,16 @@ export class ReplicaService implements Replicas, LocalCopies {
     return isLocalCopy(record);
   }
 
-  /** Only by its type for now: a site of any version can have a local copy. */
+  /** Docs and Sheets need a site that takes them; every other type can be a local copy of any site. By what it last said. */
   refusal(record: ArtifactRecord): LocalRefusal | null {
-    const store = this.o.typeOf(record)?.store;
-    return record.type === 'docs' || record.type === 'sheets' || (store && SERVER_STORES.has(store)) ? 'type' : null;
+    if (!record.remote || !hasServerStore(this.o.typeOf(record))) return null;
+    return this.hub.offersStores(record.remote.name) ? null : 'site';
+  }
+
+  /** {@link refusal}, with the site asked first where it matters and was not a moment ago. */
+  async refusalNow(record: ArtifactRecord): Promise<LocalRefusal | null> {
+    if (record.remote && hasServerStore(this.o.typeOf(record))) await this.hub.takesStores(record.remote.name, this.times.opened);
+    return this.refusal(record);
   }
 
   /** Every write of a record comes by here: an artifact taken out of the library, put back, or changed by another part. */
@@ -292,11 +307,11 @@ export class ReplicaService implements Replicas, LocalCopies {
     if (!isLocalCopy(record)) return;
     const copy: Copy = {
       id, state: this.kept.read(id), etags: new FolderEtags(), watcher: null, arming: [], rescan: undefined, debounce: undefined, changed: [], seen: null, about: '',
-      quiet: undefined, soon: undefined, retry: undefined, attempt: 0, halfSince: null, running: null, queued: null, error: null, lastSyncAt: null, went: undefined,
+      quiet: undefined, soon: undefined, retry: undefined, attempt: 0, notTaken: false, halfSince: null, running: null, queued: null, error: null, lastSyncAt: null, went: undefined,
     };
     this.copies.set(id, copy);
     // What a daemon stopped right after a sync left of the one before.
-    if (!copy.state.conflicts.length && !unfinished(copy.state)) this.kept.collect(id, keptOf(record!));
+    if (!copy.state.conflicts.length && !unfinished(copy.state)) this.kept.collect(id, keptOf(record!, this.o.typeOf(record!)));
     if (this.o.watch !== false) this.watchFolder(copy, record!.root);
     if (this.times.rescan > 0) {
       copy.rescan = setInterval(() => this.scan(copy), this.times.rescan);
@@ -306,11 +321,12 @@ export class ReplicaService implements Replicas, LocalCopies {
   }
 
   private watchFolder(copy: Copy, root: string): void {
+    const { isCarried } = this.pathsOf(copy.id);
     try {
       copy.watcher = watch(root, { recursive: true, persistent: false }, (_event, name) => {
         const rel = String(name ?? '').split(sep).join('/');
         // `.artifact.json` never travels as a file, but a page's capabilities in it do.
-        if (rel && !linkSynced(rel) && rel !== ABOUT_PATH) return;
+        if (rel && !isCarried(rel) && rel !== ABOUT_PATH) return;
         this.scanSoon(copy, DEBOUNCE_MS);
       });
       copy.watcher.on('error', () => {
@@ -321,6 +337,11 @@ export class ReplicaService implements Replicas, LocalCopies {
     } catch (error) {
       this.o.log(`sync: cannot watch ${root}: ${message(error)} (it is looked at from time to time)`);
     }
+  }
+
+  private pathsOf(id: string): ReturnType<typeof pathsOf> {
+    const record = this.store.get(id);
+    return pathsOf(record ? this.o.typeOf(record) : null);
   }
 
   private untrack(id: string): void {
@@ -380,9 +401,10 @@ export class ReplicaService implements Replicas, LocalCopies {
     const copy = this.copies.get(id);
     if (!copy) return;
     const now = Date.now();
+    const { isCarried } = this.pathsOf(id);
     let news = false;
     for (const path of paths) {
-      if (typeof path !== 'string' || !linkSynced(path)) continue;
+      if (typeof path !== 'string' || !isCarried(path)) continue;
       const last = Date.parse(copy.state.people[path] ?? '');
       copy.state.people[path] = new Date(now).toISOString();
       news ||= !(now - last < PEOPLE_SAVE_MS);
@@ -398,7 +420,7 @@ export class ReplicaService implements Replicas, LocalCopies {
     if (!record || copy.running) return;
     let local: Map<string, string>;
     try {
-      local = copy.etags.scan(record.root, true);
+      local = carriedIn(copy.etags, record.root, this.pathsOf(copy.id));
     } catch {
       return this.scanSoon(copy, 1_000);
     }
@@ -407,7 +429,7 @@ export class ReplicaService implements Replicas, LocalCopies {
     const seen = etagOf(Buffer.from(JSON.stringify([[...local].sort(([a], [b]) => (a < b ? -1 : 1)), copy.changed.includes(ABOUT_PATH) ? [record.title, record.capabilities] : null])));
     const moved = copy.seen !== null && copy.seen !== seen;
     copy.seen = seen;
-    if (moved && copy.halfSince !== null) {
+    if (moved && (copy.halfSince !== null || copy.notTaken)) {
       clearTimeout(copy.retry);
       copy.retry = undefined;
       copy.attempt = 0;
@@ -427,7 +449,7 @@ export class ReplicaService implements Replicas, LocalCopies {
 
   /** Whether a conflict of the copy has no answer yet: nothing of it is sent until then. */
   private asks(copy: Copy): boolean {
-    return copy.state.conflicts.some((conflict) => !answered(copy, conflict.path));
+    return unanswered(copy).length > 0;
   }
 
   /** Whether something of the copy is still to be sent, or a sync of it was cut off. */
@@ -621,17 +643,10 @@ export class ReplicaService implements Replicas, LocalCopies {
     if (!copy) throw new OpenArtifactsError('error', 'The daemon is stopping.');
     if (answers.length) {
       // Checked at once, and again when it is their turn: a sync under way may settle or change the conflicts.
-      this.checkAnswers(copy, answers);
+      this.answersTo(copy, answers);
       while (copy.running) await copy.running.catch(() => undefined);
-      this.checkAnswers(copy, answers);
-      const given = new Set(answers.map((answer) => answer.path));
-      copy.state.answers = [
-        ...copy.state.answers.filter((answer) => !given.has(answer.path)),
-        ...answers.map(({ path, use }) => {
-          const { etags } = copy.state.conflicts.find((conflict) => conflict.path === path)!;
-          return { path, use, local: etags.local, site: etags.site };
-        }),
-      ];
+      const given = this.answersTo(copy, answers);
+      copy.state.answers = [...copy.state.answers.filter((answer) => !given.has(answer.path)), ...given.values()];
       this.save(copy);
     }
     let done: SyncDone;
@@ -653,12 +668,29 @@ export class ReplicaService implements Replicas, LocalCopies {
     };
   }
 
-  private checkAnswers(copy: Copy, answers: readonly ConflictAnswer[]): void {
-    for (const answer of answers) {
-      const conflict = copy.state.conflicts.find((one) => one.path === answer?.path);
-      if (!conflict) throw new OpenArtifactsError('invalid_argument', `${JSON.stringify(answer?.path)} is no conflict of ${artifactUrl(copy.id)}.`, { fix: 'The conflicts and the answers each takes are in the artifact\'s sync status.' });
-      if (!conflict.offers.includes(answer.use)) throw new OpenArtifactsError('invalid_argument', `${answer.path}: use is ${conflict.offers.join(', ')}.`);
+  /** The answer to each conflict the given ones name, by its path: where two name the same one, the more exact counts. */
+  private answersTo(copy: Copy, answers: readonly ConflictAnswer[]): Map<string, KeptAnswer> {
+    const named = answers.map(({ path, use }) => {
+      const left = conflictsAt(path, unanswered(copy));
+      return { path, use, ...(left.of.length ? left : conflictsAt(path, copy.state.conflicts)) };
+    });
+    const given = new Map<string, KeptAnswer>();
+    for (const { path, use, of } of named.sort((a, b) => a.reach - b.reach)) {
+      if (!of.length) throw new OpenArtifactsError('invalid_argument', `${JSON.stringify(path)} is no conflict of ${artifactUrl(copy.id)}.`, { fix: 'The conflicts and the answers each takes are in the artifact\'s sync status.' });
+      const takes = of.filter((conflict) => conflict.offers.includes(use));
+      if (!takes.length) throw new OpenArtifactsError('invalid_argument', `${path}: use is ${[...new Set(of.flatMap((conflict) => conflict.offers))].join(', ')}.`);
+      for (const { path: one, etags } of takes) if (!given.has(one)) given.set(one, { path: one, use, local: etags.local, site: etags.site });
     }
+    return given;
+  }
+
+  version(id: string, path: string, side: ReplicaSide): ReplicaVersionText | null {
+    const copy = this.copies.get(id);
+    const record = this.store.get(id);
+    const shown = copy && shownConflicts(unanswered(copy)).find((one) => one.conflict.path === path);
+    const file = shown?.conflict.files[side];
+    if (!record || !shown || !file) return null;
+    return readVersion(this.store.authorizedRoot(record), file, partOf(shown.of[0]!.path) === null ? undefined : (bytes) => wordsIn(shown, side, bytes));
   }
 
   /** One sync, never two of a copy at once. It ends well also when the sync does not: how it ended is the status. */
@@ -674,11 +706,10 @@ export class ReplicaService implements Replicas, LocalCopies {
         await syncCopy(copy, this.syncOptions(copy, reason), done);
         copy.error = null;
         copy.attempt = 0;
+        copy.notTaken = false;
         copy.halfSince = null;
         copy.lastSyncAt = new Date().toISOString();
         if (name) this.siteAnswers(name);
-        const record = this.recordOf(copy);
-        if (record && done.received.size && SERVER_STORES.has(this.o.typeOf(record)?.store ?? '')) await this.o.reopenPage?.(record).catch((error: unknown) => this.o.log(`sync: ${copy.id}: its page was not opened again: ${message(error)}`));
       } catch (error) {
         if (error instanceof SyncStopped || this.closed) return done;
         if (error instanceof HalfWritten) {
@@ -688,6 +719,7 @@ export class ReplicaService implements Replicas, LocalCopies {
           if (BY_ITSELF.has(reason ?? 'asked') && Date.now() - copy.halfSince < this.times.halfLong) return done;
         } else copy.halfSince = null;
         copy.error = { code: remoteErrorCode(error), message: message(error) };
+        copy.notTaken = error instanceof NotTaken;
         this.o.log(`sync: ${copy.id} failed: ${copy.error.message}`);
       } finally {
         this.freeSlot();
@@ -708,6 +740,7 @@ export class ReplicaService implements Replicas, LocalCopies {
     // Signing in again tries it; so does whoever asks.
     if (copy.error?.code === 'signed_out' || this.asks(copy) || !this.waits(copy)) return;
     const { retry } = this.times;
+    if (copy.notTaken) copy.attempt = retry.length - 1;
     const wait = copy.error ? (retry[Math.min(copy.attempt++, retry.length - 1)] ?? 30 * MINUTE) : this.times.half;
     copy.retry = this.after(wait, () => {
       copy.retry = undefined;
@@ -722,6 +755,7 @@ export class ReplicaService implements Replicas, LocalCopies {
       store: this.store,
       kept: this.kept,
       merge: this.o.merge,
+      stores: this.o.stores,
       typeOf: this.o.typeOf,
       // One for an artifact that was opened takes the answer that said it has something new.
       ask: (name) => {
@@ -730,8 +764,10 @@ export class ReplicaService implements Replicas, LocalCopies {
       },
       keepVersion: (record, paths, whose) => this.keepVersion(record, paths, whose),
       conflicted: (record, copy) => this.tellConflicts(record, copy),
+      settled: (record) => void this.o.inbox.takeWhere(this.sessionOf(record), (item) => item.artifactId === record.id && isConflictNote(item.text ?? '', record.id)),
       step: async (name) => this.o.step?.(name),
       closed: () => this.closed,
+      siteName: (remote) => this.nameOf(remote),
       log: this.o.log,
     };
   }
@@ -764,12 +800,17 @@ export class ReplicaService implements Replicas, LocalCopies {
     else this.slots++;
   }
 
+  private sessionOf(record: ArtifactRecord): string {
+    return (record.owner && sessionKeyOf(record.owner)) || UNOWNED_KEY;
+  }
+
   /** Tells the artifact's session of the conflicts it was not told of. */
   private tellConflicts(record: ArtifactRecord, copy: SyncedCopy): void {
-    const fresh = copy.state.conflicts.filter((conflict) => !copy.state.told.includes(conflict.path));
+    const told = new Set(copy.state.told);
+    const fresh = copy.state.conflicts.filter((conflict) => !told.has(conflict.path));
     if (!fresh.length) return;
-    const text = conflictNote(record, record.remote?.host ?? 'its site', fresh);
-    const key = (record.owner && sessionKeyOf(record.owner)) || UNOWNED_KEY;
+    const text = conflictNote(record, record.remote?.host ?? 'its site', shownConflicts(fresh).map((shown) => shown.conflict));
+    const key = this.sessionOf(record);
     // Told already, by a daemon that was stopped before it could note that.
     if (!this.o.inbox.peek(key).some((item) => item.text === text)) this.o.inbox.append(key, { kind: 'link', artifact: artifactUrl(record.id), artifactId: record.id, text });
     copy.state.told = copy.state.conflicts.map((conflict) => conflict.path);
@@ -783,7 +824,7 @@ export class ReplicaService implements Replicas, LocalCopies {
   async bringHome(record: ArtifactRecord): Promise<void> {
     const { status } = await this.sync(record.id);
     if (status.conflicts.length) {
-      throw new OpenArtifactsError('conflict', `Both sides changed ${status.conflicts.map((conflict) => conflict.path).join(', ')}: choose which to keep first.`, { status: 409, fix: `open-artifacts sync ${record.id} lists the conflicts and takes the answers.` });
+      throw new OpenArtifactsError('conflict', `Both sides changed ${conflictNames(status.conflicts)}: choose which to keep first.`, { status: 409, fix: `open-artifacts sync ${record.id} lists the conflicts and takes the answers.` });
     }
     if (status.error) throw new OpenArtifactsError('connect_failed', `Could not bring the site's version home first: ${status.error.message}`, { fix: mendFirst(status.error.code) });
   }
@@ -882,7 +923,7 @@ export class ReplicaService implements Replicas, LocalCopies {
     const live = isLocalCopy(record) ? null : this.hub.artifactStatus(id);
     const error = copy ? copy.error : live?.lastError ? { code: live.code ?? ('error' as const), message: live.lastError } : null;
     // An answer that could not be used yet, its site being away, is not asked for again.
-    const conflicts = copy ? copy.state.conflicts.filter((conflict) => !answered(copy, conflict.path)) : [];
+    const conflicts = copy ? unanswered(copy) : [];
     const changes = copy ? copy.changed.length : (live?.pending.length ?? 0);
     const incoming = !!copy && this.incoming(copy, record);
     const signedOut = !this.signedInTo(record) || error?.code === 'signed_out';
@@ -905,7 +946,7 @@ export class ReplicaService implements Replicas, LocalCopies {
       changes,
       incoming,
       syncedAt: remote.syncedAt,
-      conflicts: conflicts.map(({ etags: _etags, ...conflict }) => conflict),
+      conflicts: shownConflicts(conflicts).map((shown) => shown.conflict),
       error,
       policy: this.auto() ? 'auto' : 'manual',
     };
@@ -939,7 +980,8 @@ export class ReplicaService implements Replicas, LocalCopies {
 
   async seed(record: ArtifactRecord, remote: ArtifactRemote, title: string, zip: Uint8Array): Promise<void> {
     this.kept.remove(record.id);
-    const wanted = new Map(Object.entries(remote.base).filter(([path]) => this.keepsContent(path)));
+    const keeps = this.keepsContent(record);
+    const wanted = new Map(Object.entries(remote.base).filter(([path]) => keeps(path)));
     const files = readZip(zip, Number.MAX_SAFE_INTEGER);
     for (const [name, read] of files) {
       const path = name.split('/').slice(1).join('/');
@@ -955,8 +997,10 @@ export class ReplicaService implements Replicas, LocalCopies {
     this.kept.write(record.id, { ...newCopyState(), title, look: 'unsure' });
   }
 
-  private keepsContent(path: string): boolean {
-    return linkSynced(path) && !path.startsWith('_blobs/') && !serverWrittenPath(path);
+  /** The paths whose contents a sync joins, and needs the last ones of. */
+  private keepsContent(record: ArtifactRecord): (path: string) => boolean {
+    const { isCarried, isTheirs } = pathsOf(this.o.typeOf(record));
+    return (path) => isCarried(path) && !path.startsWith('_blobs/') && !isTheirs(path);
   }
 
   private async keepFromSite(id: string, name: string, path: string, etag: string): Promise<boolean> {
@@ -992,7 +1036,7 @@ export class ReplicaService implements Replicas, LocalCopies {
   private async toLive(record: Published, returnsToLocal: boolean): Promise<ReplicaStatus> {
     const { id } = record;
     const { status } = await this.sync(id, { reason: 'mode' });
-    if (status.conflicts.length) throw new OpenArtifactsError('conflict', `Both sides changed ${status.conflicts.map((conflict) => conflict.path).join(', ')}: choose which to keep first.`, { status: 409, fix: `open-artifacts sync ${id} lists the conflicts and takes the answers.` });
+    if (status.conflicts.length) throw new OpenArtifactsError('conflict', `Both sides changed ${conflictNames(status.conflicts)}: choose which to keep first.`, { status: 409, fix: `open-artifacts sync ${id} lists the conflicts and takes the answers.` });
     if (status.error) throw new OpenArtifactsError(status.error.code === 'signed_out' ? 'unauthorized' : 'connect_failed', `It could not sync, so it stays a local copy: ${status.error.message}`, { fix: mendFirst(status.error.code) });
     const fresh = this.published(id);
     const { change: _change, seen: _seen, returnsToLocal: _returns, ...remote } = fresh.remote;
@@ -1010,9 +1054,12 @@ export class ReplicaService implements Replicas, LocalCopies {
 
   private async toLocal(record: Published): Promise<ReplicaStatus> {
     const { id } = record;
-    if (this.refusal(record)) throw new OpenArtifactsError('unsupported', `${artifactUrl(id)} stays live: a ${record.type} artifact keeps its contents on its site.`, { status: 400 });
     const { name } = record.remote;
     const failed = (why: string): OpenArtifactsError => new OpenArtifactsError('connect_failed', `The site's version could not be brought here, so it stays live: ${why}`, { fix: 'Try again once the site is reachable.' });
+    const refusal = await this.refusalNow(record).catch((error: unknown) => {
+      throw failed(message(error));
+    });
+    if (refusal) throw new OpenArtifactsError('unsupported', `${artifactUrl(id)} stays live: ${this.nameOf(record.remote)} needs an update before Docs and Sheets can be edited on this computer.`, { status: 400 });
     for (let attempt = 0; ; attempt++) {
       await this.hub.syncNow(id);
       const error = this.hub.artifactStatus(id)?.lastError;
@@ -1035,8 +1082,9 @@ export class ReplicaService implements Replicas, LocalCopies {
   private async keepBase(record: Published): Promise<boolean> {
     const { id, root, remote } = record;
     this.kept.remove(id);
+    const keeps = this.keepsContent(record);
     for (const [path, etag] of Object.entries(remote.base)) {
-      if (!this.keepsContent(path)) continue;
+      if (!keeps(path)) continue;
       let bytes: Uint8Array | null = null;
       try {
         bytes = new Uint8Array(await readFile(inside(root, path)));
@@ -1054,7 +1102,7 @@ export class ReplicaService implements Replicas, LocalCopies {
 
   pull(link: string): Promise<{ id: string; created: boolean }> {
     if (!this.o.pull) return Promise.reject(new OpenArtifactsError('unsupported', 'This daemon takes no artifacts from a site.'));
-    return pullArtifact(link, { ...this.o.pull, hub: this.hub, store: this.store, kept: this.kept, isLocal: (record) => this.refusal(record) === null, log: this.o.log });
+    return pullArtifact(link, { ...this.o.pull, hub: this.hub, store: this.store, kept: this.kept, isLocal: async (record) => (await this.refusalNow(record)) === null, pathsOf: (record) => pathsOf(this.o.typeOf(record)), log: this.o.log });
   }
 }
 

@@ -395,11 +395,11 @@ const LATER_ITEMS = [
   `To share it, \`Artifact {action: "open", url, panel: "share"}\` opens its Share panel for the person; to export
   (PDF, PPTX, PNG, …), \`panel: "export"\`. A live address alone grants no access. Deleting a shared artifact keeps its link live:
   tell the person when the delete answer says \`web_share\`.`,
-  `**An artifact published to a site** (its results have \`cloud\`) keeps a whole copy on this computer, except docs and
-  sheets: work on it as on any other. \`view_url\` opens the copy here; to give someone a link, use
-  \`cloud.view_url\`, its address on the site. It syncs by itself after your turn. Call
-  \`Artifact {action: "sync", url}\` when the person wants it there now. When the result lists \`conflicts\`, do what
-  its \`next\` says: read the three versions, write the joined file and answer \`mine\`, or ask the person when a
+  `**An artifact published to a site** (its results have \`cloud\`) keeps a whole copy on this computer: work on it as on
+  any other. \`view_url\` opens the copy here; to give someone a link, use \`cloud.view_url\`, its address on the
+  site. It syncs by itself after your turn. Call \`Artifact {action: "sync", url}\` when the person wants it there
+  now. When the result lists \`conflicts\`, do what its \`next\` says: read what each side has, join them (a file at
+  its path; a place in a doc or a sheet with the type's own actions) and answer \`mine\`, or ask the person when a
   choice would drop what someone wrote. Pass \`mode\` only when they ask to edit it on the site (\`live\`) or here
   (\`local\`). \`open-artifacts pull <link>\` makes the copy on this computer of an artifact they made on another.`,
   `**Library folders** (\`open-artifacts folder …\`, the folders of the library page, not places on disk):

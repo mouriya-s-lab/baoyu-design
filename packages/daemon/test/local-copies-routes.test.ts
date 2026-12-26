@@ -173,7 +173,7 @@ test('artifacts.sync.mode: turned live from a local copy it returns by itself; r
   await call(REPLICA_ROUTES.mode, { id: old, mode: 'live' });
   assert.deepEqual(replicas.modes[2], { id: old, mode: 'live' });
 
-  replicas.refuses = 'type';
+  replicas.refuses = 'site';
   const token = { Authorization: `Bearer ${state.token}` };
   const unsupported = await raw(REPLICA_ROUTES.mode, { body: { id: old, mode: 'local' }, headers: token });
   assert.deepEqual([unsupported.status, unsupported.body.code], [400, 'unsupported']);

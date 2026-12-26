@@ -10,7 +10,7 @@
  * artifact is open.
  *
  * - A look compares each file's size, time and inode with the look before. The number is given after the look, so what
- *   is written meanwhile is found by the next one.
+ *   is written meanwhile is found by the next one. What a doc or workbook keeps for this copy alone is no news.
  * - What the catalog is told of anyway is noted first ({@link ChangeWatch.told}), so it does not count twice.
  * - Without an earlier look (the artifact was just opened, or this host just started) the newest time of its files and
  *   folders is compared with when the artifact got its last number.
@@ -21,7 +21,7 @@
 import { lstatSync, type Stats } from 'node:fs';
 import { appendFile, lstat, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { ARTIFACT_ID, linkSynced } from '@openartifactsai/protocol';
+import { ARTIFACT_ID, linkSynced, ownStorePath } from '@openartifactsai/protocol';
 import type { Catalog } from '../core/catalog/catalog.ts';
 
 /** How long after a hint a folder is looked at, ms: a page's grouped reports (a second) come first. */
@@ -67,6 +67,9 @@ export interface ChangeWatch {
   /** Looks once more at everything that may have changed, `open` included, and ends. After whatever writes has stopped. */
   stop(open: Iterable<string>): Promise<void>;
 }
+
+/** Whether another computer hears of a change of this file. */
+const isNews = (path: string): boolean => linkSynced(path) && !ownStorePath(path);
 
 /** What each file of a folder was at a look: path → its stamp. */
 type Files = Map<string, string>;
@@ -119,8 +122,8 @@ export function createChangeWatch(options: ChangeWatchOptions): ChangeWatch {
         const path = rel ? `${rel}/${entry.name}` : entry.name;
         if (entry.isDirectory()) {
           // By a file in it: some folders do not travel (`history/`, `_agent/`).
-          if (linkSynced(`${path}/x`)) await walk(path).catch(gone);
-        } else if (entry.isFile() && linkSynced(path)) {
+          if (isNews(`${path}/x`)) await walk(path).catch(gone);
+        } else if (entry.isFile() && isNews(path)) {
           const seen = path.startsWith('_blobs/') ? before?.get(path) : undefined;
           if (seen !== undefined) files.set(path, seen);
           else paths.push(path);
@@ -278,7 +281,7 @@ export function createChangeWatch(options: ChangeWatchOptions): ChangeWatch {
     const files = known.get(id);
     if (!files) return;
     for (const path of paths) {
-      if (!linkSynced(path)) continue;
+      if (!isNews(path)) continue;
       const info = lstatSync(join(rootOf(id), path), { throwIfNoEntry: false });
       if (info?.isFile()) files.set(path, stampOf(info));
       else files.delete(path);

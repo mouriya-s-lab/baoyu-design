@@ -45,7 +45,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import { dirname, join } from 'node:path';
-import type { PrincipalRef } from '@openartifactsai/host';
+import type { LinkWriteOptions, PrincipalRef } from '@openartifactsai/host';
 import type { ArtifactMatches, LinkFile, LinkWrite, LinkWriteResult, OpenArtifactsErrorCode } from '@openartifactsai/protocol';
 import type { Viewer } from '@openartifactsai/runtime/capabilities';
 import {
@@ -76,6 +76,7 @@ import type { StorageCounters, Usage } from './fs/backend.ts';
 import type { SqlBackend, SyncStorage } from './fs/sql.ts';
 import { openDescriptors } from './fs/sync.ts';
 import { watcherCount } from './fs/watch.ts';
+import { storeTooLarge } from './store-memory.ts';
 import { liveTimers, trackTimers, type LiveTimer } from './timers.ts';
 import { PAGE_HOSTS_TABLE, PAGE_TYPE, pageScaffold, pageTitleOf, RoomFrames, sqlPageHostIndex, type PageHostIndex, type RoomPages } from './frames.ts';
 import { ATTACHMENT_VERSION, keptHeaders, urlFits, RESUME_FAILED_CODE, RoomSockets, type HibernationState, type RoomSocket, type SocketAttachment } from './sockets.ts';
@@ -583,7 +584,7 @@ export class ArtifactRoom {
   }
 
   /** Writes and deletes files with the Link's checks (`ArtifactFiles.write`). */
-  async writeFiles(writes: LinkWrite[], author: string, options: { atomic?: boolean } = {}): Promise<LinkWriteResult[]> {
+  async writeFiles(writes: LinkWrite[], author: string, options: LinkWriteOptions = {}): Promise<LinkWriteResult[]> {
     await this.boot();
     return this.artifactFiles().write(this.requireId(), writes, author, options);
   }
@@ -917,6 +918,7 @@ export class ArtifactRoom {
           this.frames?.noteChanges(paths);
         },
         exclusive: (id, task) => (this.typeServer ? this.typeServer.exclusive(id, task) : task()),
+        storeTooLarge,
       },
     );
     return this.files;

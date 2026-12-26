@@ -625,7 +625,7 @@ line has them). `lib/fake-agent-bin.mjs` runs it as a program and appends its ar
 
 - The real Node host behind a relay that lists the Link requests and can be cut, and a real daemon the owner links in Chrome. The daemon looks at published folders every 250 ms.
 - A published whiteboard, edited on the site (`sync --live`), nobody touches: no Link request in 8 s (32 looks at the folder). A note written on the site then comes home, and a note file written in the folder shows on the site's open page.
-- A published doc, the relay cut: the local page opens, and words typed there with the mouse and keyboard are saved in the folder. The relay mended: the site's version is back in the folder, the typed words are under `_agent/conflicts/doc/tabs/`, and `open-artifacts wait` tells the session that the edit is not on the site.
+- A published doc, edited on the site (`sync --live`), the relay cut: the local page opens, and words typed there with the mouse and keyboard are saved in the folder. The relay mended: the site's version is back in the folder, the typed words are under `_agent/conflicts/doc/tabs/`, and `open-artifacts wait` tells the session that the edit is not on the site.
 
 **Local copies of published artifacts, on two computers** (`host-local-copies.test.mjs` with the Node host, `cloudflare-local-copies.test.mjs` with `wrangler dev`; Chrome only; the cases are in `lib/local-copies.mjs`)
 
@@ -633,6 +633,9 @@ line has them). `lib/fake-agent-bin.mjs` runs it as a program and appends its ar
 - A published deck left alone: no request and no stream. An edit in the folder stays on the computer until `open-artifacts sync` sends it, and one request then says that nothing is new.
 - Both computers edit different slides, and different fields of `deck.json`, while the site is away: `sync` says it is offline with two changes waiting; after each has synced, both folders have all edits.
 - The same words changed on both: the second `sync` sends nothing and lists the conflict; answered with both kept, the deck opens in Chrome from that computer and on the site with both slides.
+- A doc written in on both computers while the site is away: after they sync, both have all of it, and the page that was open shows what came. The same sentence reworded on both waits; the page's dialog compares the two sentences and the one before, picks none, and syncs with the answer given there.
+- A workbook filled in on both computers, with a row inserted on one: both read the same cells, and a sum counts the row that came. One cell written on both waits for an answer, given with `sync --mine`.
+- Words typed in Chrome in a doc on the site come home with a sync, beside the ones an agent wrote here meanwhile, which show on the site's open page.
 - An edit made on the site's page and a comment for the agent come with the next sync; `open-artifacts wait` gets the comment once, and the agent's reply reaches the site.
 - The answer to a push is lost, the daemon is killed and the slide is edited again before it starts: the next sync leaves no conflict and both sides have the last words.
 - `--live`: one event stream opens and an edit in the folder shows on the site's page by itself. `--local`: the stream closes and the site is asked nothing again.

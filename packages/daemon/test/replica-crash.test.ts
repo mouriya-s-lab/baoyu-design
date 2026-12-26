@@ -13,7 +13,7 @@ import type { LinkWrite } from '@openartifactsai/protocol';
 import { FakeHost } from './fake-host.ts';
 import type { MergeFiles } from '../src/replica/types.ts';
 import { wholeFiles } from './whole-files.ts';
-import { Computer, joinLines } from './replica-rig.ts';
+import { Computer, joinLines, stopAtEveryStep } from './replica-rig.ts';
 
 let host: FakeHost;
 let pc: Computer;
@@ -28,30 +28,7 @@ after(() => {
   host.close();
 });
 
-/** Runs `prepare`, a sync stopped at each of its steps in turn, `meanwhile`, a restart and a sync, then `check`. */
-async function atEveryStep(o: { on?: Computer; prepare: () => Promise<string>; answers?: Parameters<Computer['sync']>[1]; meanwhile?: (id: string) => void; check: (id: string, stoppedAt: string) => Promise<void> | void }): Promise<string[]> {
-  const steps: string[] = [];
-  const on = o.on ?? pc;
-  for (let n = 0; ; n++) {
-    assert.ok(n < 100, 'a sync with no end');
-    const id = await o.prepare();
-    const stopped = on.stopAfter(n);
-    const ended = await Promise.race([stopped, on.sync(id, o.answers).then(() => null)]);
-    on.stopAt = null;
-    if (ended !== null) {
-      steps.push(ended);
-      o.meanwhile?.(id);
-      on.restart();
-      await on.sync(id);
-    }
-    try {
-      await o.check(id, ended ?? 'the end');
-    } catch (error) {
-      throw new Error(`stopped at "${ended}" (step ${n}): ${(error as Error).message}\n${on.logs.slice(-12).join('\n')}`, { cause: error });
-    }
-    if (ended === null) return steps;
-  }
-}
+const atEveryStep = (o: Parameters<typeof stopAtEveryStep>[1] & { on?: Computer }): Promise<string[]> => stopAtEveryStep(o.on ?? pc, o);
 
 /** Both sides hold the same files, the next sync finds nothing to do, and only what is needed is kept. */
 async function settled(id: string, expected: Record<string, string | null>): Promise<void> {
@@ -245,7 +222,7 @@ test('so are the answers given to it', async () => {
     check: async (id) => {
       await settled(id, { 'a.txt': 'here', 'b.txt': 'there', 'c.txt': 'here' });
       assert.equal(existsSync(join(pc.record(id).root, '_agent', 'conflicts')), false);
-      assert.equal(pc.messages().filter((text) => text.includes(id)).length, 1);
+      assert.equal(pc.messages().filter((text) => text.includes(id)).length, 0);
     },
   });
 });

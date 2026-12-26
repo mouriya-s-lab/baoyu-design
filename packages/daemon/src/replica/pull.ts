@@ -17,7 +17,6 @@ import {
   capabilitiesProblem,
   linkSynced,
   readWebShareOrigin,
-  serverWrittenPath,
   type ArtifactRecord,
   type ArtifactRemote,
   type LinkArtifactSummary,
@@ -33,6 +32,7 @@ import { markerTemplate } from '../tools.ts';
 import type { TypeRegistry } from '../types.ts';
 import { keptOrigin } from '../web-share-flatten.ts';
 import { newCopyState, type ReplicaStore } from './store.ts';
+import type { CopyPaths } from './stores.ts';
 
 export interface PullOptions {
   hub: LinkHub;
@@ -44,7 +44,9 @@ export interface PullOptions {
   /** The workspace whose types count, `null` for none. */
   workspace: () => string | null;
   /** Whether it can be worked on as a local copy. */
-  isLocal: (record: ArtifactRecord) => boolean;
+  isLocal: (record: ArtifactRecord) => Promise<boolean>;
+  /** Which of its paths a sync joins. */
+  pathsOf: (record: ArtifactRecord) => CopyPaths;
   log: (line: string) => void;
 }
 
@@ -120,7 +122,10 @@ export async function pullArtifact(link: string, o: PullOptions): Promise<{ id: 
     const { root } = await unpackArtifactArchive(zip, read, o.place(manifest.title || there.title || read.top));
     try {
       const base = await settle(root, manifest, (path) => client.readFile(id, path));
-      if (base) return add({ root, base, manifest, there, raw: read.marker.raw, typeUid: read.marker.typeUid, typeSource: read.marker.typeSource, name, host: client.host, type: read.type }, o, isHere);
+      if (base) {
+        const isLocal = await o.isLocal({ id, root, type: read.type.id, remote: { name } } as ArtifactRecord);
+        return add({ root, base, manifest, there, raw: read.marker.raw, typeUid: read.marker.typeUid, typeSource: read.marker.typeSource, name, host: client.host, type: read.type, isLocal }, o, isHere);
+      }
     } catch (error) {
       rmSync(root, { recursive: true, force: true });
       throw error;
@@ -162,6 +167,8 @@ interface Pulled {
   name: string;
   host: string;
   type: { id: string; scope: ArtifactRecord['typeSource']; version: string | null };
+  /** It becomes a local copy. */
+  isLocal: boolean;
 }
 
 /** The record of an unpacked folder, in one write, with what a sync needs kept before it. */
@@ -183,13 +190,14 @@ function add(p: Pulled, o: PullOptions, isHere: () => boolean): { id: string; cr
     syncedAt: new Date().toISOString(),
     ...(isPage ? { capabilities: capabilities ?? {} } : {}),
   };
-  const local = o.isLocal({ id, root: p.root, type: p.type.id, remote } as ArtifactRecord);
+  const local = p.isLocal;
   if (local) {
     remote.mode = 'local';
     if (p.manifest.change !== undefined) Object.assign(remote, { change: p.manifest.change, seen: p.manifest.change });
     o.kept.remove(id);
+    const { isCarried, isTheirs } = o.pathsOf({ id, root: p.root, type: p.type.id, remote } as ArtifactRecord);
     for (const [path, etag] of Object.entries(p.base)) {
-      if (path.startsWith('_blobs/') || serverWrittenPath(path) || etagNow(p.root, path) !== etag) continue;
+      if (path.startsWith('_blobs/') || !isCarried(path) || isTheirs(path) || etagNow(p.root, path) !== etag) continue;
       o.kept.put(id, readFileSync(inside(p.root, path)), etag);
     }
     o.kept.write(id, { ...newCopyState(), title });

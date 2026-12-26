@@ -8,7 +8,6 @@
  * serve every other page.
  */
 
-import { isUtf8 } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { appendFileSync, copyFileSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, watch, writeFileSync, writeSync, closeSync, type Dirent, type FSWatcher } from 'node:fs';
@@ -165,7 +164,7 @@ import {
   type PageMcpLibraryEvent,
   REPLICA_EVENT,
   REPLICA_ROUTES,
-  REPLICA_TEXT_BYTES,
+  STORE_ACTIONS,
   type ReplicaMode,
   type ReplicaState,
   type ReplicaStatus,
@@ -272,6 +271,7 @@ import { APP_PID_VARIABLE, startDaemonProcess } from '@openartifactsai/harness-k
 import { pidOf, whenProcessGone } from '@openartifactsai/server-sdk/child';
 import { configSet, syncEveryOf, SYNC_EVERY_WORDS } from './config.ts';
 import { ReplicaService } from './replica/service.ts';
+import { STORE_CALL_MS } from './replica/stores.ts';
 import { mergeFiles } from './replica/merge/index.ts';
 import { ReplicaTriggers } from './replica-triggers.ts';
 import { conflictAnswersOf } from './replica-text.ts';
@@ -1269,7 +1269,10 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
           if (!type?.entry || type.entry.kind === 'static' || !type.entry.actions || typeLocation(type).remote) throw new OpenArtifactsError('unsupported', `${record.type} keeps no version history here.`);
           return this.servers.call(type, 'POST', `${TYPE_SERVER_ROUTES.actions}${encodeURIComponent(action)}`, { id: record.id, root: this.store.authorizedRoot(record), args }, undefined, ACTION_CALL_MS);
         },
-        reopenPage: (record) => this.reopenPage(record),
+        stores: {
+          merge: (record, request) => this.storeAction(record, STORE_ACTIONS.merge, request),
+          apply: (record, request) => this.storeAction(record, STORE_ACTIONS.apply, request),
+        },
         pull: {
           types: this.types,
           workspace: () => this.settings.homeWorkspace ?? null,
@@ -3194,6 +3197,13 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     return ok;
   }
 
+  /** One of `STORE_ACTIONS` on the type server that writes the artifact's doc or workbook here. */
+  private storeAction<T>(record: ArtifactRecord, action: string, args: unknown): Promise<T> {
+    const type = this.typeOf(record);
+    if (!type?.entry || type.entry.kind === 'static' || typeLocation(type).remote) throw new OpenArtifactsError('unsupported', `Nothing on this computer can write a ${record.type} artifact.`);
+    return this.servers.call<T>(type, 'POST', `${TYPE_SERVER_ROUTES.actions}${encodeURIComponent(action)}`, { id: record.id, root: this.store.authorizedRoot(record), args }, undefined, STORE_CALL_MS);
+  }
+
   /** How a published artifact's copy here stands; `not_found` for one that is not published. */
   private replicaStatusOf(record: ArtifactRecord): ReplicaStatus {
     const status = this.replicas.status(record.id);
@@ -3204,19 +3214,10 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
   /** One version of a file whose sync waits for an answer. Only a conflict's own files are read, by the path it has. */
   private conflictVersion(record: ArtifactRecord, path: string, side: string): ReplicaVersionText {
     if (side !== 'base' && side !== 'local' && side !== 'site') throw new OpenArtifactsError('invalid_argument', 'side: base, local or site.');
-    const file = this.replicaStatusOf(record).conflicts.find((conflict) => conflict.path === path)?.files[side];
-    const root = this.store.authorizedRoot(record);
-    const gone = (): OpenArtifactsError => new OpenArtifactsError('not_found', `No ${side} version of ${path || 'that file'} waits for an answer.`, { status: 404 });
-    if (!file) throw gone();
-    let bytes: Buffer;
-    try {
-      bytes = readFileSync(new WorkspaceDirectory(root).resolve(join(root, file)));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') throw gone();
-      throw error;
-    }
-    const text = bytes.length <= REPLICA_TEXT_BYTES && isUtf8(bytes) && !bytes.includes(0) ? bytes.toString('utf8') : null;
-    return { text, bytes: bytes.length };
+    this.replicaStatusOf(record);
+    const version = this.replicas.version(record.id, path, side);
+    if (!version) throw new OpenArtifactsError('not_found', `No ${side} version of ${path || 'that file'} waits for an answer.`, { status: 404 });
+    return version;
   }
 
   /** One artifact as lists show it. */
@@ -6710,7 +6711,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         this.replicaStatusOf(record);
         const answers = conflictAnswersOf(body.answers);
         const result = await this.replicas.sync(record.id, { reason: 'asked', ...(answers.length ? { answers } : {}) });
-        if (answers.length) this.log(`audit: answered ${answers.map(({ path, use }) => `${path} with ${use}`).join(', ')} in the sync of ${record.id} with ${result.status.site}, asked by ${this.askedBy(req, name)}`);
+        if (answers.length) this.log(`audit: answered ${answers.slice(0, 10).map(({ path, use }) => `${path} with ${use}`).join(', ')}${answers.length > 10 ? ` and ${answers.length - 10} more` : ''} in the sync of ${record.id} with ${result.status.site}, asked by ${this.askedBy(req, name)}`);
         return sendJson(res, 200, result);
       }
       case REPLICA_ROUTES.mode: {

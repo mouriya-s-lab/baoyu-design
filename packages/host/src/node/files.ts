@@ -7,18 +7,21 @@
  *   times are settled (`keptHashHolds`: a file written moments ago is read again).
  * - A write checks its own `if_match`, then lands atomically (a temp file beside it, then a rename). The host's type
  *   server sees it as an outside change, like an edit made in a local editor, and picks it up.
- * - An `atomic` request writes all of its files or none (`writeTogether`).
- * - Refused, for the whole request before anything is written: paths under `doc/` and `sheet/` (the server writes
- *   them), `.artifact.json`, `history/` (each server's own version history: `linkSynced` in the protocol), `_agent/`,
- *   paths an archive leaves out, paths that climb out of the folder or through a symbolic link, and content past the
- *   path's size limit (`importFileLimit`, as an import).
+ * - An `atomic` request writes all of its files or none (`writeTogether`). It may hold files of a doc or a workbook
+ *   (`doc/`, `sheet/`) that a computer joined with what the site has: the artifact's type server, the one writer of
+ *   those, puts them in place in the same turn ({@link TurnStore}).
+ * - Refused, for the whole request before anything is written: paths under `doc/` and `sheet/` in any other request, or
+ *   of a type that keeps none, or that each copy keeps for itself; `.artifact.json`, `history/` (each server's own
+ *   version history: `linkSynced` in the protocol), `_agent/`, paths an archive leaves out, paths that climb out of the
+ *   folder or through a symbolic link, and content past the path's size limit (`importFileLimit`, as an import).
  */
 
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream, lstatSync, mkdirSync, renameSync, rmSync, unlinkSync } from 'node:fs';
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { keptHashHolds, serverWrittenPath, type KeptFileHash, type LinkFile, type LinkWrite, type LinkWriteResult } from '@openartifactsai/protocol';
+import { keptHashHolds, serverWrittenPath, type KeptFileHash, type LinkFile, type LinkWrite, type LinkWriteResult, type OpenArtifactsErrorCode, type StoreApplyRequest, type StoreApplyResult } from '@openartifactsai/protocol';
+import type { ArtifactTurn, TurnStore } from '@openartifactsai/type-server';
 // The archive rules alone, not the type server's entry: this module is also bundled into a Worker (the Cloudflare room).
 import { archiveEntries, archiveKeeps, importFileLimit } from '@openartifactsai/type-server/archive';
 import { httpError } from '../core/http.ts';
@@ -37,14 +40,18 @@ interface Cached extends KeptFileHash {
 interface Planned {
   write: LinkWrite;
   file: string;
-  /** Null: the file is deleted. */
+  /** Null: the file is deleted, or is the type server's to write. */
   bytes: Buffer | null;
   /** A folder of nothing but files the same request deletes is in its place: it goes first. */
   clears?: true;
+  /** The type server puts it in place (`doc/`, `sheet/`). */
+  inStore?: true;
 }
 
 /** Runs a task while nothing else in this process writes the artifact's files. */
-type InTurn = <T>(task: () => Promise<T>) => Promise<T>;
+type InTurn = <T>(task: (turn?: ArtifactTurn) => Promise<T>) => Promise<T>;
+
+const HOST_WRITES = 'is written only by the host (doc/ and sheet/)';
 
 const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
 
@@ -70,15 +77,15 @@ const stampOf = (file: string): string | null => {
   }
 };
 
-/** Why a path may not be written by a Link, or null when it may. */
-export function linkWriteRefusal(path: string): string | null {
+/** Why a path may not be written by a Link, or null when it may. `stores`: the type server says it of the files it writes. */
+export function linkWriteRefusal(path: string, stores = false): string | null {
   if (!path || path.length > 1024) return 'is empty or too long';
   if (path.includes('\\') || path.includes('\0') || path.startsWith('/')) return 'is not a relative path with forward slashes';
   const steps = path.split('/');
   if (steps.some((step) => step === '' || step === '.' || step === '..')) return 'climbs out of the folder or has empty steps';
   // Folded, for file systems that ignore case.
   const folded = path.toLowerCase();
-  if (serverWrittenPath(folded)) return 'is written only by the host (doc/ and sheet/)';
+  if (serverWrittenPath(folded) && !(stores && serverWrittenPath(path))) return HOST_WRITES;
   if (folded === '.artifact.json') return 'is the artifact manifest, which a sync never changes';
   if (folded === '_agent' || folded.startsWith('_agent/')) return 'is the local agent channel';
   if (folded === 'history' || folded.startsWith('history/')) return "is the host's own version history, which a sync never changes";
@@ -86,10 +93,19 @@ export function linkWriteRefusal(path: string): string | null {
   return null;
 }
 
-/** The decoded bytes of a base64 string, or null when it is not base64. */
-function decodeBase64(text: string): Buffer | null {
-  if (text.length % 4 !== 0 || !BASE64.test(text)) return null;
-  return Buffer.from(text, 'base64');
+const isBase64 = (text: string): boolean => text.length % 4 === 0 && BASE64.test(text);
+
+/** Has the type server put its files in place; what it refuses them for is this request's answer. */
+function applyTo(store: TurnStore, request: StoreApplyRequest): StoreApplyResult {
+  try {
+    return store.apply(request);
+  } catch (error) {
+    const { status, code, message } = error as { status?: unknown; code?: unknown; message: string };
+    if (typeof status !== 'number' || typeof code !== 'string') throw error;
+    // The folder holds no doc or workbook that reads. To the computer a 404 says that the artifact is gone.
+    if (status === 404) throw httpError('invalid_store', message, { status: 422 });
+    throw httpError(code as OpenArtifactsErrorCode, message, { status });
+  }
 }
 
 /**
@@ -101,10 +117,17 @@ function decodeBase64(text: string): Buffer | null {
  *
  * `folders` brings a folder here that is kept elsewhere. A write is answered once it is safe there: the computer that
  * pushed it takes the answer as what the site has, and would pull an older file over its own if the write were lost.
+ *
+ * `storeTooLarge` says why the joined files of a doc or a workbook in a request are more than this host can take, or null.
  */
 export function createArtifactFiles(
   rootOf: (artifactId: string) => string,
-  options: { afterWrite?: (artifactId: string, paths: string[]) => void; exclusive?: <T>(artifactId: string, task: () => Promise<T>) => Promise<T>; folders?: Pick<ArtifactFolders, 'ready' | 'saved' | 'listing'> } = {},
+  options: {
+    afterWrite?: (artifactId: string, paths: string[]) => void;
+    exclusive?: <T>(artifactId: string, task: (turn?: ArtifactTurn) => Promise<T>) => Promise<T>;
+    folders?: Pick<ArtifactFolders, 'ready' | 'saved' | 'listing'>;
+    storeTooLarge?: (writes: readonly LinkWrite[]) => string | null;
+  } = {},
 ): ArtifactFiles & { clearCache(): void } {
   const cache = new Map<string, Cached>();
   const queues = new Map<string, Promise<unknown>>();
@@ -189,18 +212,22 @@ export function createArtifactFiles(
 
   /**
    * Applies `planned` as one change: every `if_match` holds and all of it is written, or nothing is. `placed` hears the
-   * paths that changed, also when it fails.
+   * paths that changed, also when it fails, and `tell` that they are all in place.
    *
    * All new contents are written aside first, in the artifact's folder. The files are then checked and put in place in
    * one go, in the artifact's turn (`inTurn`): a page's edit is either seen by the check or comes after all of it, and
-   * then checks for itself what it is written on. What remains possible: the process dies, or the disk refuses a rename,
-   * between two of those renames. Then the first files are in place and the rest are not. The computer gets no answer,
-   * finds the files it had sent when it reads the manifest again, and sends the rest.
+   * then checks for itself what it is written on. The files of a doc or a workbook go first, by its own server (`by`
+   * says whose they are): it may refuse them, and then nothing is written. What remains possible: the process dies, or
+   * the disk refuses a rename, between two of those writes. Then the first files are in place and the rest are not. The
+   * computer gets no answer, finds the files it had sent when it reads the manifest again, and sends the rest.
    */
-  const writeTogether = async (root: string, planned: readonly Planned[], placed: (path: string) => void, inTurn: InTurn): Promise<LinkWriteResult[]> => {
+  const writeTogether = async (root: string, planned: readonly Planned[], by: StoreApplyRequest['by'], placed: (path: string) => void, tell: () => void, inTurn: InTurn): Promise<LinkWriteResult[]> => {
     const aside = new Map<Planned, string>();
+    const stored = planned.filter(({ inStore }) => inStore).map(({ write }) => write);
     /** Checks and places. A document or a comment is written in one step, whoever's turn it is: hence the second look. */
-    const place = async (): Promise<LinkWriteResult[]> => {
+    const place = async (turn?: ArtifactTurn): Promise<LinkWriteResult[]> => {
+      const store = stored.length ? await turn?.store(root) : null;
+      for (const { path } of stored) if (!store?.takes(path)) throw httpError('invalid_argument', `${path} ${HOST_WRITES}.`);
       for (;;) {
         const before = planned.map(({ file }) => stampOf(file));
         const etags: Array<string | null> = [];
@@ -211,22 +238,39 @@ export function createArtifactFiles(
           return planned.map(({ write }, i): LinkWriteResult => (write.if_match !== undefined && write.if_match !== etags[i] ? { path: write.path, conflict: true, etag: etags[i]! } : { path: write.path, etag: etags[i]! }));
         }
         // Nothing below waits for anything.
-        for (const [i, { write, file, bytes }] of planned.entries()) {
-          if (bytes !== null || etags[i] === null) continue;
-          unlinkSync(file);
-          placed(write.path);
+        try {
+          const applied = new Map<string, string | null>();
+          if (store) {
+            const answer = applyTo(store, { files: stored.map(({ path, if_match, content }) => ({ path, if_match: if_match!, content })), by });
+            if ('refused' in answer) {
+              const refused = new Map(answer.refused.map(({ path, etag }) => [path, etag]));
+              return planned.map(({ write: { path } }, i): LinkWriteResult => (refused.has(path) ? { path, conflict: true, etag: refused.get(path)! } : { path, etag: etags[i]! }));
+            }
+            for (const { path, etag } of answer.files) {
+              applied.set(path, etag);
+              placed(path);
+            }
+          }
+          for (const [i, { write, file, bytes, inStore }] of planned.entries()) {
+            if (inStore || bytes !== null || etags[i] === null) continue;
+            unlinkSync(file);
+            placed(write.path);
+          }
+          return planned.map((item): LinkWriteResult => {
+            const { write, file, bytes, clears, inStore } = item;
+            cache.delete(file);
+            if (inStore) return { path: write.path, etag: applied.get(write.path) ?? null };
+            if (bytes === null) return { path: write.path, etag: null };
+            if (clears) rmSync(file, { recursive: true });
+            mkdirSync(dirname(file), { recursive: true });
+            renameSync(aside.get(item)!, file);
+            aside.delete(item);
+            placed(write.path);
+            return { path: write.path, etag: sha256(bytes) };
+          });
+        } finally {
+          tell();
         }
-        return planned.map((item): LinkWriteResult => {
-          const { write, file, bytes, clears } = item;
-          cache.delete(file);
-          if (bytes === null) return { path: write.path, etag: null };
-          if (clears) rmSync(file, { recursive: true });
-          mkdirSync(dirname(file), { recursive: true });
-          renameSync(aside.get(item)!, file);
-          aside.delete(item);
-          placed(write.path);
-          return { path: write.path, etag: sha256(bytes) };
-        });
       }
     };
     try {
@@ -335,7 +379,7 @@ export function createArtifactFiles(
       }
     },
 
-    write(artifactId, writes, _author, { atomic = false } = {}) {
+    write(artifactId, writes, author, { atomic = false, by = { id: author, name: author, agent: true as const } } = {}) {
       return serialized(artifactId, async () => {
         const root = await folderOf(artifactId);
         // Check everything first: a refused path fails the whole request.
@@ -343,29 +387,40 @@ export function createArtifactFiles(
         const seen = new Set<string>();
         const deleted = atomic ? new Set(writes.filter((write) => write.content === null).map((write) => resolve(root, ...write.path.split('/')))) : undefined;
         for (const write of writes) {
-          const refusal = linkWriteRefusal(write.path);
+          const refusal = linkWriteRefusal(write.path, atomic);
           if (refusal) throw httpError('invalid_argument', `${write.path} ${refusal}.`);
           if (seen.has(write.path)) throw httpError('invalid_argument', `${write.path} is written twice in one request.`);
           seen.add(write.path);
-          let bytes: Buffer | null = null;
+          const inStore = serverWrittenPath(write.path);
+          if (inStore && write.if_match === undefined) throw httpError('invalid_argument', `${write.path} needs an if_match: what it was joined with.`);
           if (write.content !== null) {
-            bytes = decodeBase64(write.content);
-            if (!bytes) throw httpError('invalid_argument', `The content of ${write.path} is not base64.`);
+            if (!isBase64(write.content)) throw httpError('invalid_argument', `The content of ${write.path} is not base64.`);
+            const size = Buffer.byteLength(write.content, 'base64');
             const limit = importFileLimit(write.path);
-            if (bytes.byteLength > limit) throw httpError('too_large', `${write.path} is ${bytes.byteLength} bytes; the limit for it is ${limit}.`);
+            if (size > limit) throw httpError('too_large', `${write.path} is ${size} bytes; the limit for it is ${limit}.`);
           }
-          planned.push({ write, ...(await assertContained(root, write.path, deleted)), bytes });
+          // The type server decodes what it writes: a large workbook is not held here too.
+          const bytes = write.content === null || inStore ? null : Buffer.from(write.content, 'base64');
+          planned.push({ write, ...(await assertContained(root, write.path, deleted)), bytes, ...(inStore ? { inStore } : {}) });
         }
+        const stored = planned.filter(({ inStore }) => inStore).map(({ write }) => write);
+        const tooLarge = stored.length ? options.storeTooLarge?.(stored) : null;
+        if (tooLarge) throw httpError('too_large', tooLarge);
 
         const changed: string[] = [];
+        let told = 0;
+        const tell = (): void => {
+          if (changed.length > told) options.afterWrite?.(artifactId, changed.slice(told));
+          told = changed.length;
+        };
         let results: LinkWriteResult[];
         try {
           const inTurn: InTurn = (task) => (options.exclusive ? options.exclusive(artifactId, task) : task());
           const placed = (path: string): void => void changed.push(path);
-          results = atomic ? await writeTogether(root, planned, placed, inTurn) : await inTurn(() => writeEach(planned, placed));
+          results = atomic ? await writeTogether(root, planned, by, placed, tell, inTurn) : await inTurn(() => writeEach(planned, placed));
         } finally {
           // Also of a request that failed on the way: what it wrote is there.
-          if (changed.length) options.afterWrite?.(artifactId, changed);
+          tell();
         }
         if (changed.length) await options.folders?.saved(artifactId);
         return results;

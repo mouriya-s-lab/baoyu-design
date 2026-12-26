@@ -433,6 +433,7 @@ Open Artifacts' own limits on this host:
 | An uploaded archive (`artifacts.import`) | 32 MiB | 100 MiB |
 | A Link request body (`import`, `files`, `call`), told to the daemon in `link.hello` | 32 MiB | 100 MiB |
 | One file in a Link push | 16 MiB | 64 MiB |
+| A joined doc or workbook in a Link push (`doc/`, `sheet/`) | an estimated 80 MB of memory (`packages/host-cloudflare/src/store-memory.ts`), else 413 | as any other file |
 | A `/mcp` request body | 32 MiB | 32 MiB |
 | `ArtifactComments wait` | 25 s | 25 s |
 | An archive unpacked inside an artifact's object | 256 MiB, 20,000 entries including folders | 65,535 entries including folders, subject to the type server's size limits |
@@ -442,6 +443,11 @@ Open Artifacts' own limits on this host:
   a 16 MiB file is 21.4 MiB as base64 in a push. Measured under `wrangler dev`: pushes of 1, 8 and 16 MiB files
   answered 200 and read back whole (23, 128 and 232 ms locally); a push declaring about 33 MiB answered 413. A body
   with no declared length is counted as it streams and refused when it passes the cap.
+- What a workbook takes follows its cells: the Sheets engine reads the whole log at once and its memory never shrinks.
+  Measured in Node: 1 MB of log with 90,000 cells written in large edits takes 68 MB in the engine, 2 MB of the same
+  129 MB, and 2 MB of edits of one cell each 22 MB. A doc in memory is a list of characters: under `wrangler dev`, a push
+  into a tab of 1 MB of text added about 240 MB of heap. So a push is measured by what it holds before anything is
+  loaded. Opening, importing or editing one that is already on the site has no such check.
 - Cloudflare's own limits that bear on this (all read 2026-11-22): request bodies up to 100 MB on the Free and Pro
   zone plans, 200 MB on Business ("Workers limits", Request and response limits); 128 MB memory per isolate; CPU time
   10 ms per request on Workers Free, up to 5 minutes on Workers Paid (same page); 10 GB of SQLite storage per Durable

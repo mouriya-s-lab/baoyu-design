@@ -11,11 +11,12 @@
  * refuses a draft of it, widgetIsPublished): a chart is drawn another way by a new widget.
  */
 
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { WorkspaceDirectory } from '@openartifactsai/protocol/workspace-files';
 import { type ChartCodeError, chartCodeErrors, chartModule } from '@openartifactsai/sheets-core';
+import { writeAtomic } from '../write-atomic.ts';
 
 export const WIDGETS_DIR = 'widgets';
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -141,10 +142,6 @@ export class WidgetStore {
   }
 
   private write(widget: Widget): void {
-    const file = this.file(widget.id, false);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const temporary = `${file}.${randomBytes(8).toString('hex')}.tmp`;
-    fs.writeFileSync(temporary, `${JSON.stringify(widget, null, 2)}\n`, { flag: 'wx' });
-    fs.renameSync(temporary, file);
+    writeAtomic(this.file(widget.id, false), `${JSON.stringify(widget, null, 2)}\n`);
   }
 }

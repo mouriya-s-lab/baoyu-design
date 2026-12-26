@@ -15,10 +15,12 @@ import { join } from 'node:path';
 import { ARTIFACT_ID, type ConflictChoice, type ConflictKind, type ReplicaConflict } from '@openartifactsai/protocol';
 import { etagOf } from '../link-files.ts';
 import { openArtifactsHome, writeFileAtomic, writeJson } from '../paths.ts';
+import type { ConflictWords } from './types.ts';
 
 /** A conflict that waits, with the version of the path each side had when it was found. */
 export interface KeptConflict extends ReplicaConflict {
   etags: { base: string | null; local: string | null; site: string | null };
+  words?: ConflictWords;
 }
 
 /** An answer that is not used yet, with the versions the person saw when giving it. */
@@ -88,6 +90,8 @@ function conflictOf(value: unknown): KeptConflict | null {
   const files = isObject(value.files) ? value.files : {};
   const etags = isObject(value.etags) ? value.etags : {};
   const file = (name: string): string | null => (typeof files[name] === 'string' ? (files[name] as string) : null);
+  const words = isObject(value.words) ? value.words : null;
+  const said = (side: 'base' | 'local' | 'site'): ConflictWords => (typeof words?.[side] === 'string' ? { [side]: words[side] } : {});
   const offers = strings(value.offers).filter((offer): offer is ConflictChoice => CHOICES.includes(offer));
   return {
     path: value.path,
@@ -97,6 +101,7 @@ function conflictOf(value: unknown): KeptConflict | null {
     offers: offers.length ? offers : ['mine', 'site'],
     files: { base: file('base'), local: file('local'), site: file('site') },
     etags: { base: etagOrNull(etags.base), local: etagOrNull(etags.local), site: etagOrNull(etags.site) },
+    ...(words ? { words: { ...said('base'), ...said('local'), ...said('site') } } : {}),
   };
 }
 

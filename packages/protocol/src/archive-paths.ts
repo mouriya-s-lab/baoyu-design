@@ -35,9 +35,20 @@ export function archiveIncludes(path: string): boolean {
 }
 
 /**
- * Whether a path is written only by the server that holds the artifact (Docs' `doc/`, Sheets' `sheet/`): a Link sync
- * never pushes it and keeps the working copy's version as a read-only mirror of the host's.
+ * Whether a path is written only by the type server that holds the artifact (Docs' `doc/`, Sheets' `sheet/`). For a live
+ * artifact that is the site's: the working copy's version is a read-only mirror of it. For a local copy both sides have
+ * one, which joins the files and puts them in its folder (store-sync.ts).
  */
 export function serverWrittenPath(path: string): boolean {
   return path === 'doc' || path === 'sheet' || path.startsWith('doc/') || path.startsWith('sheet/');
+}
+
+const OWN_STORE_FILES = new Set(['doc/.sessions.json', 'doc/.write.lock', 'doc/.uploads.json', 'sheet/.write.lock']);
+
+/**
+ * Whether a {@link serverWrittenPath} belongs to one copy alone (a doc's writing sessions and its versions, the locks):
+ * the sync of a local copy never compares, sends, joins or fetches it.
+ */
+export function ownStorePath(path: string): boolean {
+  return OWN_STORE_FILES.has(path) || path === 'doc/history' || path.startsWith('doc/history/');
 }

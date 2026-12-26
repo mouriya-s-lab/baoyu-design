@@ -16,6 +16,7 @@ import {
   copyProblem,
   EMPTY_COPY,
   fieldsInWords,
+  isPlace,
   joinRequest,
   liveOnly,
   offersCopy,
@@ -199,6 +200,7 @@ test('changed fields read as words, once each', () => {
   assert.deepEqual(fieldsInWords(['title', 'slides'], word), ['title', 'order']);
   assert.deepEqual(fieldsInWords(['boards.Main.dc.html.x', 'boards.Main.dc.html.y', 'boards.Main.dc.html.width'], word), ['Main: position', 'Main: size']);
   assert.deepEqual(fieldsInWords(['settings.cornerRadius', 'constructor'], word), ['corner radius', 'constructor']);
+  assert.deepEqual(fieldsInWords(['words', 'place', 'value'], word), ['text', 'position', 'value']);
   assert.deepEqual(fieldsInWords(undefined, word), []);
 });
 
@@ -208,6 +210,17 @@ test('the lines a side changed are those the last synced version lacks', () => {
   // A line there once before and twice now counts once; empty lines do not count.
   assert.deepEqual([...changedLines('a\na\n\n', 'a')], [1]);
   assert.deepEqual([...changedLines('a\nb', null)], []);
+});
+
+test('the request to join places of a doc or a workbook names the first of many, their files once, and the type\'s own actions', () => {
+  const place = (n: number): ReplicaConflict => conflict(`sheet/edits.jsonl#s1/r.${n}/c.1`, { label: `Costs!B${n}`, files: { base: null, local: '_agent/conflicts/sheet/edits.jsonl/local', site: '_agent/conflicts/sheet/edits.jsonl/site' } });
+  assert.deepEqual([isPlace(place(1)), isPlace(conflict('doc/tabs/t1.json')), isPlace(conflict('notes#1.md'))], [true, false, false]);
+  const text = joinRequest(status({ conflicts: Array.from({ length: 34 }, (_, k) => place(k + 1)) }), 'Budget');
+  assert.match(text, /these 34 places cannot be joined automatically:/);
+  assert.match(text, /- sheet\/edits\.jsonl#s1\/r\.1\/c\.1 \("Costs!B1"\): last synced: no file; here: _agent/);
+  assert.match(text, /\n- sheet\/edits\.jsonl#s1\/r\.2\/c\.1 \("Costs!B2"\)\n/);
+  assert.match(text, /\n- and 4 more\n/);
+  assert.match(text, /with the type's own actions, never in the files of a doc or a workbook/);
 });
 
 test('the request to join names the files, the versions and how to finish', () => {

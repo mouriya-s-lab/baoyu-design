@@ -7,10 +7,12 @@
  */
 
 import { tempDir } from './helpers.ts';
+import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { DEFAULT_SETTINGS, HISTORY_ACTIONS, OpenArtifactsError, type ArtifactRecord, type OpenArtifactsSettings, type ReplicaStatus, type ReplicaSyncResult, type WakeRequestItem, type WakeThread } from '@openartifactsai/protocol';
+import { DEFAULT_SETTINGS, HISTORY_ACTIONS, OpenArtifactsError, STORE_ACTIONS, type ArtifactRecord, type OpenArtifactsSettings, type ReplicaStatus, type ReplicaSyncResult, type StoreApplyRequest, type StoreWrite, type WakeRequestItem, type WakeThread } from '@openartifactsai/protocol';
 import { archiveEntries, writeZip } from '../../type-server/src/archive.ts';
+import { runStoreAction } from '../../type-server/src/store-sync.ts';
 import { Inbox } from '../src/inbox.ts';
 import { LinkHub } from '../src/link.ts';
 import { ReplicaService, type ReplicaOptions, type ReplicaTimes } from '../src/replica/service.ts';
@@ -60,8 +62,8 @@ const page = { id: 'page', scope: 'builtin', runtime: 'frame', titleFrom: 'index
 const TYPES: Record<string, TypeInfo> = {
   page,
   slides: { id: 'slides', scope: 'builtin', titleFrom: 'project/deck.json#/title', store: 'files' } as unknown as TypeInfo,
-  docs: { id: 'docs', scope: 'builtin', titleFrom: null, store: 'doc' } as unknown as TypeInfo,
-  sheets: { id: 'sheets', scope: 'builtin', titleFrom: null, store: 'workbook' } as unknown as TypeInfo,
+  docs: { id: 'docs', scope: 'builtin', titleFrom: 'doc/doc.json#/name', store: 'doc' } as unknown as TypeInfo,
+  sheets: { id: 'sheets', scope: 'builtin', titleFrom: 'sheet/sheet.json#/title', store: 'workbook' } as unknown as TypeInfo,
   written: { id: 'written', scope: 'installed', titleFrom: null, store: 'doc' } as unknown as TypeInfo,
 };
 
@@ -77,8 +79,10 @@ export class Computer {
   readonly wakes: Array<{ id: string; threads: WakeThread[]; requests: WakeRequestItem[] }> = [];
   /** The versions its type server was asked to record, with the text of the files as they were then. */
   readonly versions: Array<{ id: string; author: string; files: Record<string, string | null> }> = [];
-  /** Artifacts whose type server was made to read the folder anew. */
-  readonly reopened: string[] = [];
+  /** The type server dies as it puts files in the folder the next time: these of them are there already. */
+  applyDiesIn: ((files: readonly StoreWrite[]) => readonly StoreWrite[]) | null = null;
+  /** The store actions its type servers were asked for: `merge`, `apply`. */
+  readonly storeCalls: string[] = [];
   settings: OpenArtifactsSettings;
   store!: ArtifactStore;
   inbox!: Inbox;
@@ -149,7 +153,10 @@ export class Computer {
         const { paths, author } = args as { paths: string[]; author: { name: string } };
         this.versions.push({ id: record.id, author: author.name, files: Object.fromEntries(paths.map((path) => [path, this.read(record.id, path)])) });
       },
-      reopenPage: async (record) => void this.reopened.push(record.id),
+      stores: {
+        merge: (record, request) => this.storeAction(record, STORE_ACTIONS.merge, request),
+        apply: (record, request) => this.storeAction(record, STORE_ACTIONS.apply, request),
+      },
       ...(this.options.pull ? { pull: this.options.pull } : {}),
       log: (line) => void this.logs.push(line),
       kept: new ReplicaStore(join(this.home, 'replicas')),
@@ -158,6 +165,24 @@ export class Computer {
       step: (name) => this.step(name),
     });
     return this;
+  }
+
+  /** As the type server of the artifact does, over the same JSON. */
+  private async storeAction<T>(record: ArtifactRecord, action: string, request: unknown): Promise<T> {
+    this.storeCalls.push(action.split('.').at(-1)!);
+    if (action === STORE_ACTIONS.apply && this.applyDiesIn) {
+      const inPlace = this.applyDiesIn((request as StoreApplyRequest).files);
+      this.applyDiesIn = null;
+      for (const { path, content } of inPlace) this.write(record.id, path, content === null ? null : Buffer.from(content, 'base64'));
+      throw new OpenArtifactsError('server_failed', `${record.type}: its server did not answer.`);
+    }
+    const store = record.type === 'sheets' ? 'workbook' : 'doc';
+    try {
+      return JSON.parse(JSON.stringify(await runStoreAction(action, { store, root: record.root }, JSON.parse(JSON.stringify(request))))) as T;
+    } catch (error) {
+      const { code, message, status } = error as { code?: string; message: string; status?: number };
+      throw new OpenArtifactsError((code ?? 'server_failed') as 'server_failed', message, { status: status ?? 500 });
+    }
   }
 
   private step(name: string): void | Promise<void> {
@@ -247,5 +272,32 @@ export class Computer {
   /** The artifact's folder of kept contents. */
   kept(id: string): string {
     return join(this.home, 'replicas', id);
+  }
+}
+
+/**
+ * Runs `prepare`, a sync that `on` is stopped in at each of its steps in turn, `meanwhile`, a restart and a sync, then
+ * `check`, until a sync gets through; resolves with the steps.
+ */
+export async function stopAtEveryStep(on: Computer, o: { prepare: () => Promise<string>; answers?: Parameters<Computer['sync']>[1]; meanwhile?: (id: string) => void | Promise<void>; check: (id: string, stoppedAt: string) => Promise<void> | void }): Promise<string[]> {
+  const steps: string[] = [];
+  for (let n = 0; ; n++) {
+    assert.ok(n < 100, 'a sync with no end');
+    const id = await o.prepare();
+    const stopped = on.stopAfter(n);
+    const ended = await Promise.race([stopped, on.sync(id, o.answers).then(() => null)]);
+    on.stopAt = null;
+    if (ended !== null) {
+      steps.push(ended);
+      await o.meanwhile?.(id);
+      on.restart();
+      await on.sync(id);
+    }
+    try {
+      await o.check(id, ended ?? 'the end');
+    } catch (error) {
+      throw new Error(`stopped at "${ended}" (step ${n}): ${(error as Error).message}\n${on.logs.slice(-12).join('\n')}`, { cause: error });
+    }
+    if (ended === null) return steps;
   }
 }

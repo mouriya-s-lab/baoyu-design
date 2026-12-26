@@ -13,10 +13,10 @@
  *   `_agent/conflicts/<path>`, and the owning session is told in its next tool result.
  *
  * Deletions follow the same rules. Only the paths `linkSynced` allows travel (no `.artifact.json`, no `history/`, nothing
- * the export zip leaves out), and `doc/` and `sheet/` (written only by the host's server) are pulled as a read-only
- * mirror, never pushed: what was written there on this computer (its page while the host was away) is kept under
- * `_agent/conflicts/` before the host's version replaces it. When the host cannot be reached the writes stay in the
- * working copy and the sync is retried with back-off.
+ * the export zip leaves out), and `doc/` and `sheet/` (of a live artifact written only by the host's server) are pulled
+ * as a read-only mirror, never pushed: what was written there on this computer (its page while the host was away) is
+ * kept under `_agent/conflicts/` before the host's version replaces it. When the host cannot be reached the writes stay
+ * in the working copy and the sync is retried with back-off.
  *
  * An artifact nobody changes costs its host nothing: a change in the folder and the rescan timer compare the folder with
  * `base` here first ({@link LinkHub.changedHere}), and the host is asked for its manifest only when something differs,
@@ -119,8 +119,9 @@ import { UNOWNED_KEY, type WakeItem, type WakeResult } from './wake.ts';
 
 /**
  * Actions that always run on the working copy, published or not: `check`, and the ones the host refuses because they
- * need this computer's disk or browser (`upload`, `snapshot`, `share`, Docs `duplicate`). Docs `import` is not here:
- * it writes `doc/`, which a sync never pushes, so the host's refusal is passed on rather than losing the import.
+ * need this computer's disk or browser (`upload`, `snapshot`, `share`, Docs `duplicate`). Docs `import` is not here: it
+ * writes `doc/`, which a live artifact's sync never pushes, so the host's refusal is passed on rather than losing the
+ * import. A local copy runs every action here.
  */
 const LOCAL_ACTIONS = new Set(['check', 'upload', 'snapshot', 'share', 'duplicate']);
 /**
@@ -132,8 +133,8 @@ const LOCAL_ACTIONS = new Set(['check', 'upload', 'snapshot', 'share', 'duplicat
 const LOCAL_RENDERS: Readonly<Record<string, ReadonlySet<string>>> = { docs: new Set(['export']) };
 /** Actions forwarded to the host for a published artifact, whatever its type. */
 const FORWARDED_ACTIONS = new Set(['context', 'asking', 'summary']);
-/** Stores whose files only their server writes: every action of such a type (but {@link LOCAL_ACTIONS}) is forwarded. */
-export const SERVER_STORES = new Set(['doc', 'workbook']);
+/** Stores whose files only their server writes: every action of such a live artifact (but {@link LOCAL_ACTIONS}) is forwarded. */
+const SERVER_STORES = new Set(['doc', 'workbook']);
 /**
  * Syncs soon after an artifact's watch starts, ms after it. The OS arms a new watch in the background (FSEvents on
  * macOS): a write made in that moment is never reported, and without these it would wait for the rescan timer.
@@ -429,8 +430,8 @@ export interface LocalCopies {
   start(): void;
   close(): void;
   busy(): boolean;
-  /** Why the artifact cannot be a local copy, or `null`. */
-  refusal(record: ArtifactRecord): LocalRefusal | null;
+  /** Why the published artifact cannot be a local copy, or `null`; its site is asked where that depends on it. */
+  refusalNow(record: ArtifactRecord): Promise<LocalRefusal | null>;
   /** It was just published as a local copy under `title`; `zip`, which the site took, has what both sides agree on. */
   seed(record: ArtifactRecord, remote: ArtifactRemote, title: string, zip: Uint8Array): Promise<void>;
   /** Starts watching it. */
@@ -754,7 +755,7 @@ export class LinkHub {
   private async keepsOf(name: string): Promise<SiteKeeps> {
     const known = this.keeps.get(name);
     if (known && known.until > Date.now()) return known;
-    const features = (await this.client(name).hello()).features;
+    const { features } = await this.hello(name, 0);
     const keeps = { requests: features?.requests === 1, agents: features?.agents === 1, sync: features?.sync === 1, until: Date.now() + KEEPS_MS };
     this.keeps.set(name, keeps);
     return keeps;
@@ -1511,17 +1512,23 @@ export class LinkHub {
     return raw || null;
   }
 
-  /** The remote's `link.hello`, read again when it is older than `maxAgeMs` (one read at a time); kept in memory. */
+  /**
+   * The remote's `link.hello`, read again when it is older than `maxAgeMs` (one read at a time); kept in memory, but for
+   * whether it takes Docs and Sheets, which is kept with the remote.
+   */
   hello(name: string, maxAgeMs = 5 * 60_000, timeoutMs?: number): Promise<LinkHello> {
     const kept = this.hellos.get(name);
-    if (kept && Date.now() - kept.at <= maxAgeMs) return Promise.resolve(kept.hello);
+    if (kept && Date.now() - kept.at < maxAgeMs) return Promise.resolve(kept.hello);
     let reading = this.helloReads.get(name);
     if (!reading) {
       const client = this.client(name);
       reading = client
         .json<LinkHello>(LINK_ROUTES.hello, timeoutMs ? { timeoutMs } : {})
         .then((hello) => {
-          if (this.remotes.get(name)) this.hellos.set(name, { hello, at: Date.now() });
+          const remote = this.remotes.get(name);
+          if (remote) this.hellos.set(name, { hello, at: Date.now() });
+          const stores = hello.features?.stores === 1;
+          if (remote && stores !== (remote.stores === true)) this.remotes.patch(name, { stores: stores ? true : undefined });
           return hello;
         })
         .finally(() => this.helloReads.delete(name));
@@ -1540,6 +1547,17 @@ export class LinkHub {
     // A host from before `scopes` was said: `link` only.
     const scopes = Array.isArray(kept.scopes) ? kept.scopes : ['link'];
     return { offered: kept.features?.share === 1, scoped: scopes.includes(LINK_SHARE_SCOPE) };
+  }
+
+  /** Whether the remote's site takes Docs and Sheets from the local copies here (`features.stores`), as it said last. */
+  offersStores(name: string): boolean {
+    const kept = this.hellos.get(name)?.hello;
+    return kept ? kept.features?.stores === 1 : this.remotes.get(name)?.stores === true;
+  }
+
+  /** The same, asked again when it said so longer than `maxAgeMs` ago. */
+  async takesStores(name: string, maxAgeMs: number): Promise<boolean> {
+    return (await this.hello(name, maxAgeMs)).features?.stores === 1;
   }
 
   /** Forgets the remote's last `link.hello` (a refusal said this computer's token is not what it said). */
@@ -1663,7 +1681,8 @@ export class LinkHub {
     if (page) remote.capabilities = capabilitiesOfRecord(record);
     // The host titles it from its content (a doc's name) when the content has a title: the record follows.
     const hostTitle = typeof imported.title === 'string' ? imported.title.trim().slice(0, 200) : '';
-    if (this.copies && this.startMode(name) === 'local' && this.copies.refusal(record) === null) {
+    // It is on the site by now, whatever comes: one that does not say whether it takes it has it live.
+    if (this.copies && this.startMode(name) === 'local' && (await this.copies.refusalNow({ ...record, remote }).catch(() => 'site')) === null) {
       remote.mode = 'local';
       // Without them a sync takes the contents both sides agree on as unknown: a conflict at worst.
       await this.copies.seed(record, remote, hostTitle || record.title, zip).catch((error: unknown) => this.o.log(`link: ${record.id}: could not keep what was published: ${message(error)}`));

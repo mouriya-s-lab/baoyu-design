@@ -81,6 +81,12 @@ export type OpenArtifactsErrorCode =
   | 'copy_not_allowed'
   | 'checksum_mismatch'
   /**
+   * A doc or a workbook a computer sends to a site (`hello.features.stores`, a `link.files` request with `atomic`): it is
+   * no valid one, or the owner locked the doc. Nothing of the request was written.
+   */
+  | 'invalid_store'
+  | 'locked'
+  /**
    * A site offers what was asked on another plan of the person's account there (`SiteCaps.upgrade`): sharing live on
    * a site whose plan for this account has no live artifacts. `current` is `{ url }`, the site's page to upgrade on;
    * nothing was sent.

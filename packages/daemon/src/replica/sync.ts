@@ -8,6 +8,10 @@
  * all; 9. write what the folder lacks, each file only while it is still the one that was joined; 10. keep what both sides
  * have now: the contents, then the record, then the state.
  *
+ * The files of a doc (`doc/`) and of a workbook (`sheet/`) are their type server's to write (`stores.ts`). It joins them in
+ * 5, the site's puts them in place in 8, with whatever else is in that request, and this computer's puts them in the
+ * folder in 9: first of all files, as comments and pictures belong to words that are there, and all of them or none.
+ *
  * What makes a stop between any two steps harmless: until 10 the record and the kept contents say what both sides last
  * agreed on, so the next sync joins the same three sides again, and a side that has the joined files already joins to
  * the same files. Two cases need more, and {@link CopyState.sending}, saved before a request is sent, is for both. It says
@@ -15,8 +19,10 @@
  *
  * - A request may go through without this computer hearing of it, and a file of it may be edited here before the next
  *   sync: that file then has a second edit on top of one the site has too. Where the site turns out to have the sent
- *   file, the version it was made from is what the next edit is compared with. The same goes for a file written here in 9
- *   and edited before 10: {@link CopyState.written} says that both sides had it.
+ *   file, the version it was made from is what the next edit is compared with (but for a workbook's log, {@link agreed}).
+ *   The same goes for a file written here in 9 and edited before 10: {@link CopyState.written} says that both sides had
+ *   it. A type server that is stopped as it puts a store's files in the folder leaves some of them there, its manifest or
+ *   its log last: each that is the one that was coming was written, and the next sync brings the rest.
  * - The site may stop in the middle of a request, with some of its files in place. Those files belong with the ones that
  *   are not: taken by themselves for changes of the site, a copy one of them is would be made a second time. So the join
  *   is done again from what the site had before, with the same answers, and gives the same files; those that are not
@@ -29,7 +35,6 @@ import {
   ANNOTATION_DIR,
   OpenArtifactsError,
   artifactUrl,
-  linkSynced,
   parseTitleFrom,
   serverWrittenPath,
   titleInFile,
@@ -49,9 +54,11 @@ import type { TypeInfo } from '../types.ts';
 import { ABOUT_PATH, aboutText, joinAbout, sameJson, type About, type Capabilities } from './about.ts';
 import { kindOf, offersOf, removeVersions, writeVersions, type Versions } from './conflicts.ts';
 import { isLocalCopy } from './mode.ts';
+import { FileParts, SHEET_LOG, fileOf, partOf } from './parts.ts';
 import type { Asked } from './site.ts';
+import { applyStore, hasServerStore, mergeStore, pathsOf, type CopyPaths, type StoreActions } from './stores.ts';
 import { whenFree, type CopyState, type KeptConflict, type ReplicaStore, type SendingFile } from './store.ts';
-import type { MergeConflict, MergeFiles } from './types.ts';
+import type { MergeConflict, MergeFiles, MergeOutput } from './types.ts';
 
 type Published = ArtifactRecord & { remote: ArtifactRemote };
 
@@ -63,6 +70,32 @@ export class HalfWritten extends OpenArtifactsError {
   constructor(paths: readonly string[]) {
     super('error', `${paths.join(', ')}: not valid JSON, as when a program stopped half way through writing it. Nothing of the artifact is sent until ${paths.length > 1 ? 'they are' : 'it is'} whole again.`);
   }
+}
+
+/** The site takes nothing of the copy until something changes, here or there: trying again soon is no use. */
+export class NotTaken extends OpenArtifactsError {}
+
+/** What a site answers to a doc or a workbook it does not take (`LinkFilesRequest.atomic`). */
+const REFUSED = new Set([400, 413, 422, 423]);
+
+const noStores = (site: string): OpenArtifactsError =>
+  new NotTaken('unsupported', `${site} does not take Docs and Sheets that are edited on a computer: it needs an update. The copy stays here with your changes, and they are sent once it does.`, { status: 400 });
+
+/** Why the site did not take a doc or a workbook, in words for the person. */
+async function notTaken(error: OpenArtifactsError, o: SyncOptions, record: Published): Promise<OpenArtifactsError> {
+  const site = o.siteName(record.remote);
+  const what = record.type === 'sheets' ? 'workbook' : 'doc';
+  switch (error.status) {
+    case 422:
+      return new NotTaken('invalid_store', `${site} did not take the ${what}, as it would not be whole there: ${error.message} Nothing was sent, and your changes stay here.`, { status: 422 });
+    case 423:
+      return new NotTaken('locked', `The ${what} is locked, so ${site} takes no changes to it. Unlock it there or here, then sync again. Your changes stay here meanwhile.`, { status: 423 });
+    case 413:
+      return new NotTaken('too_large', `The ${what} is larger than ${site} takes. Nothing was sent, and your changes stay here.`, { status: 413 });
+  }
+  // A site that was put back to an older version since it was asked.
+  o.hub.forgetHello(record.remote.name);
+  return (await o.hub.takesStores(record.remote.name, HELLO_MS).catch(() => true)) ? error : noStores(site);
 }
 
 /** What a sync works on. `state` is the copy's own object: changed here, and saved with {@link SyncOptions.kept}. */
@@ -85,6 +118,8 @@ export interface SyncOptions {
   store: ArtifactStore;
   kept: ReplicaStore;
   merge: MergeFiles;
+  /** Joins and writes the files of a doc or a workbook. */
+  stores: StoreActions;
   typeOf: (record: ArtifactRecord) => TypeInfo | null;
   /** Asks the site what is new, shared with the syncs that start at the same time. */
   ask: (name: string) => Promise<Asked>;
@@ -95,9 +130,13 @@ export interface SyncOptions {
   keepVersion: (record: ArtifactRecord, paths: string[], whose: 'here' | 'site') => Promise<void>;
   /** The copy has these conflicts, saved: its session is told of the ones it was not told of. */
   conflicted: (record: ArtifactRecord, copy: SyncedCopy) => void;
+  /** Nothing waits for a choice any more. */
+  settled: (record: ArtifactRecord) => void;
   /** Called between two steps (tests stop the daemon there). */
   step: (name: string) => Promise<void>;
   closed: () => boolean;
+  /** What the person calls the site. */
+  siteName: (remote: ArtifactRemote) => string;
   log: (line: string) => void;
 }
 
@@ -118,17 +157,21 @@ const ENVELOPE_BYTES = 4096;
 /** Until when a site's limits are taken as it said them, ms. */
 const LIMITS_MS = 60 * 60_000;
 
+/** Until when a site is taken to be as it said of its type servers, ms. */
+const HELLO_MS = 10 * 60_000;
+
+const DOC_MANIFEST = 'doc/doc.json';
 const BLOBS = '_blobs/';
 const isBlob = (path: string): boolean => path.startsWith(BLOBS);
-/** Written by the site alone, for every other path both sides count. */
-const isTheirs = (path: string): boolean => serverWrittenPath(path);
 /** Comments and their pictures reach the agent as requests, never as a person's edits. */
 const isComment = (path: string): boolean => path === 'comments.json' || path.startsWith(`${ANNOTATION_DIR}/`);
 
 type Etags = ReadonlyMap<string, string>;
 const at = (etags: Etags, path: string): string | null => etags.get(path) ?? null;
 /** What both sides last agreed on, of the paths a sync carries: a site's answer to a publish names others too. */
-const baseOf = (remote: ArtifactRemote): Map<string, string> => new Map(Object.entries(remote.base).filter(([path]) => linkSynced(path)));
+const baseOf = (remote: ArtifactRemote, { isCarried }: CopyPaths): Map<string, string> => new Map(Object.entries(remote.base).filter(([path]) => isCarried(path)));
+/** The files of the folder a sync carries, by etag. */
+export const carriedIn = (etags: FolderEtags, root: string, { isCarried }: CopyPaths): Map<string, string> => new Map([...etags.scan(root, true)].filter(([path]) => isCarried(path)));
 
 /** A page's capabilities as its record has them; `undefined` for a type that has none. */
 export function capabilitiesHere(record: ArtifactRecord, type: TypeInfo | null): Capabilities | undefined {
@@ -138,9 +181,10 @@ export function capabilitiesHere(record: ArtifactRecord, type: TypeInfo | null):
 
 /** The paths of a copy that differ from what both sides last agreed on; {@link ABOUT_PATH} when its title or capabilities do. */
 export function changedHere(record: Published, type: TypeInfo | null, state: CopyState, local: Etags): string[] {
-  const base = baseOf(record.remote);
+  const paths = pathsOf(type);
+  const base = baseOf(record.remote, paths);
   const out: string[] = [];
-  for (const path of new Set([...local.keys(), ...base.keys()])) if (!isTheirs(path) && at(local, path) !== at(base, path)) out.push(path);
+  for (const path of new Set([...local.keys(), ...base.keys()])) if (!paths.isTheirs(path) && at(local, path) !== at(base, path)) out.push(path);
   const capabilities = capabilitiesHere(record, type);
   const renamed = state.title !== undefined && record.title !== state.title && record.title !== state.titleRefused;
   if (renamed || (capabilities && record.remote.capabilities && !sameJson(capabilities, record.remote.capabilities))) out.push(ABOUT_PATH);
@@ -148,7 +192,10 @@ export function changedHere(record: Published, type: TypeInfo | null, state: Cop
 }
 
 /** The contents a copy with nothing unfinished keeps, by etag. */
-export const keptOf = (record: ArtifactRecord): Set<string> => new Set([...baseOf(record.remote!)].filter(([path]) => !isBlob(path) && !isTheirs(path)).map(([, etag]) => etag));
+export function keptOf(record: ArtifactRecord, type: TypeInfo | null): Set<string> {
+  const paths = pathsOf(type);
+  return new Set([...baseOf(record.remote!, paths)].filter(([path]) => !isBlob(path) && !paths.isTheirs(path)).map(([, etag]) => etag));
+}
 
 /** A folder or a site that keeps changing: the sync is given up and tried again later. */
 const unsettled = (what: string): OpenArtifactsError => new OpenArtifactsError('error', `${what} kept changing while it synced. It is tried again.`);
@@ -172,7 +219,7 @@ export async function syncCopy(copy: SyncedCopy, o: SyncOptions, done: SyncDone)
   for (let restarts = 0; ; restarts++) {
     if (restarts > RESTARTS + news) throw unsettled('The artifact');
     // 1. The folder.
-    folder(current(), copy);
+    folder(current(), copy, o);
     await step('hashed');
     // 2. The site.
     const { name } = current().remote;
@@ -182,7 +229,7 @@ export async function syncCopy(copy: SyncedCopy, o: SyncOptions, done: SyncDone)
     // Hashed with the record it is compared with: what the site sent may have brought a picture home, in both.
     const since = new Date().toISOString();
     const record = current();
-    const local = folder(record, copy);
+    const local = folder(record, copy, o);
     // 3. Nothing new on either side.
     const { remote } = record;
     const { state } = copy;
@@ -192,7 +239,7 @@ export async function syncCopy(copy: SyncedCopy, o: SyncOptions, done: SyncDone)
       await o.hub.reportHeld(name);
       return;
     }
-    const ended = await exchange(copy, o, done, { local, base: baseOf(remote), since, numbers: asked.numbers, current, step, save });
+    const ended = await exchange(copy, o, done, { local, base: baseOf(remote, pathsOf(o.typeOf(record))), since, numbers: asked.numbers, current, step, save });
     if (ended === 'folder') continue;
     if (ended === 'news' && news++ < NEWS) continue;
     await o.hub.reportHeld(name);
@@ -206,7 +253,7 @@ export async function syncCopy(copy: SyncedCopy, o: SyncOptions, done: SyncDone)
 export const unfinished = (state: CopyState): boolean => Object.keys(state.sending).length > 0 || Object.keys(state.coming).length > 0;
 
 /** The folder's etags; an error when it is gone, or was emptied: that is no deletion of every file there. */
-function folder(record: Published, copy: SyncedCopy): Map<string, string> {
+function folder(record: Published, copy: SyncedCopy, { typeOf }: Pick<SyncOptions, 'typeOf'>): Map<string, string> {
   let there = false;
   try {
     there = statSync(record.root).isDirectory();
@@ -214,9 +261,10 @@ function folder(record: Published, copy: SyncedCopy): Map<string, string> {
     /* not there */
   }
   if (!there) throw new OpenArtifactsError('error', `Its folder ${record.root} is not there. Put it back, or take the artifact off this computer.`);
-  const local = copy.etags.scan(record.root, true);
-  const counts = (path: string): boolean => !isBlob(path) && !isTheirs(path);
-  if ([...baseOf(record.remote).keys()].some(counts) && ![...local.keys()].some(counts)) {
+  const paths = pathsOf(typeOf(record));
+  const local = carriedIn(copy.etags, record.root, paths);
+  const counts = (path: string): boolean => !isBlob(path) && !paths.isTheirs(path);
+  if ([...baseOf(record.remote, paths).keys()].some(counts) && ![...local.keys()].some(counts)) {
     throw new OpenArtifactsError('error', `Its folder ${record.root} has none of its files any more: nothing was deleted on the site. Put them back, or take the artifact off this computer.`);
   }
   return local;
@@ -265,28 +313,37 @@ async function exchangeOnce(copy: SyncedCopy, o: SyncOptions, done: SyncDone, x:
   const agents = new Set(state.agents);
   const { root, remote } = current();
   const client = o.hub.client(remote.name);
+  const type = o.typeOf(current());
+  const { isStore, isTheirs, isCarried } = pathsOf(type);
+  if (!type && [...local.keys(), ...base.keys()].some(serverWrittenPath)) {
+    throw new OpenArtifactsError('type_missing', `The type ${current().type} is not installed here, and only it can join what both sides changed.`, { status: 400 });
+  }
+  if (hasServerStore(type) && !(x.numbers && (await o.hub.takesStores(remote.name, HELLO_MS)))) throw noStores(o.siteName(remote));
 
   // 4. What the site has.
   const manifest = await manifestOf(client, id, o, current);
   await step('manifest');
   const there = new Map<string, string>();
-  for (const [path, file] of Object.entries(manifest.files ?? {})) if (linkSynced(path) && typeof file?.etag === 'string') there.set(path, file.etag);
+  for (const [path, file] of Object.entries(manifest.files ?? {})) if (isCarried(path) && typeof file?.etag === 'string') there.set(path, file.etag);
   /** What it had before a request it did not finish: what is joined. Only what is sent is compared with `there`. */
   const site = await agreed(copy, o, x, there);
 
   const all = [...new Set([...local.keys(), ...site.keys(), ...base.keys()])].sort();
   const joined = all.filter((path) => !isBlob(path) && !isTheirs(path));
-  const contents = new Contents(id, root, client, o.kept, { local, site, base });
+  const contents = new Contents(id, root, client, o.kept, { local, site, base }, isTheirs);
   await untilWhole(root, joined.filter((path) => at(local, path) !== at(site, path) && at(local, path) !== at(base, path)), contents, { local, base });
   const siteChanged = (path: string): boolean => at(site, path) !== at(base, path);
   const localChanged = (path: string): boolean => at(local, path) !== at(base, path);
 
   // 5. Joined, with the answers given to the versions there are still.
   const record = current();
-  const type = o.typeOf(record);
-  const answers: ConflictAnswer[] = state.answers
-    .filter((a) => a.path !== ABOUT_PATH && (a.use === 'both' || (a.use === 'mine' ? a.site === at(site, a.path) : a.local === at(local, a.path))))
-    .map(({ path, use }) => ({ path, use }));
+  const answersFor = (wanted: (path: string) => boolean): ConflictAnswer[] =>
+    state.answers.flatMap(({ path, use, local: here, site: thereThen }) => {
+      if (path === ABOUT_PATH || !wanted(path)) return [];
+      const now = versionsAt(path, { base, local, site }, contents);
+      return use === 'both' || (use === 'mine' ? thereThen === now.site : here === now.local) ? [{ path, use }] : [];
+    });
+  const answers = answersFor((path) => !isStore(path));
   const conflicts: MergeConflict[] = [];
   const merges: string[] = [];
   /** The files both sides hold in the end, with the contents of the ones neither side has. */
@@ -296,16 +353,20 @@ async function exchangeOnce(copy: SyncedCopy, o: SyncOptions, done: SyncDone, x:
     if (etag) next.set(path, etag);
     else next.delete(path);
   };
-  if (!joined.some(siteChanged)) for (const path of joined) take(path, local);
-  else if (!joined.some(localChanged)) for (const path of joined) take(path, site);
+  /** The side whose files stand, when only one of them changed any. */
+  const changedAlone = (paths: readonly string[]): Etags | null => (!paths.some(siteChanged) ? local : !paths.some(localChanged) ? site : null);
+  const alone = changedAlone(joined);
+  if (alone) for (const path of joined) take(path, alone);
   else {
     await contents.load(joined);
     await step('downloaded');
+    const inStore = joined.filter(isStore);
+    const files = joined.filter((path) => !isStore(path));
     // Both sides changed it from something that is not known any more. The merge would take a path without a base for a
     // new one, so it is not told of the change at all: where the sides differ a person decides, whatever the files hold,
     // and the version that stands is the one all three have.
     const lost = new Map<string, Etags>();
-    for (const path of joined) {
+    for (const path of files) {
       if (!base.has(path) || contents.has(base.get(path)!)) continue;
       const use = answers.find((answer) => answer.path === path)?.use;
       lost.set(path, use === 'site' ? site : local);
@@ -313,21 +374,35 @@ async function exchangeOnce(copy: SyncedCopy, o: SyncOptions, done: SyncDone, x:
       const kind = kindOf(at(local, path), at(site, path));
       conflicts.push({ path, kind, offers: offersOf(kind) });
     }
-    const tree = (etags: Etags): Map<string, Uint8Array> => {
-      const files = new Map<string, Uint8Array>();
-      for (const path of joined) {
+    const tree = (paths: readonly string[], etags: Etags): Map<string, Uint8Array> => {
+      const out = new Map<string, Uint8Array>();
+      for (const path of paths) {
         const etag = at(lost.get(path) ?? etags, path);
-        if (etag) files.set(path, contents.get(etag));
+        if (etag) out.set(path, contents.get(etag));
       }
-      return files;
+      return out;
     };
-    const merged = o.merge({ type: record.type, base: tree(base), local: tree(local), site: tree(site), answers: answers.filter((answer) => !lost.has(answer.path)) });
-    for (const [path, bytes] of merged.files) {
-      if (!linkSynced(path) || isBlob(path) || isTheirs(path)) throw new OpenArtifactsError('error', `The merge of ${artifactUrl(id)} made ${path}, which no sync carries.`);
-      next.set(path, contents.add(bytes));
+    const join = (merged: MergeOutput, isIts: (path: string) => boolean): void => {
+      for (const [path, bytes] of merged.files) {
+        if (!isCarried(path) || isBlob(path) || !isIts(path)) throw new OpenArtifactsError('error', `The merge of ${artifactUrl(id)} made ${path}, which no sync carries.`);
+        next.set(path, contents.add(bytes));
+      }
+      conflicts.push(...merged.conflicts.filter((conflict) => !conflicts.some((one) => one.path === conflict.path)));
+      merges.push(...merged.merged);
+    };
+    join(o.merge({ type: record.type, base: tree(files, base), local: tree(files, local), site: tree(files, site), answers: answers.filter((answer) => !lost.has(answer.path)) }), (path) => !isStore(path) && !isTheirs(path));
+
+    const stands = changedAlone(inStore);
+    if (stands) for (const path of inStore) take(path, stands);
+    else {
+      // The same goes for a doc and a workbook: their type server asks about what differs and has no base. Without its
+      // manifest nothing tells which tabs a doc had, so nothing of it is known then.
+      const unknown = inStore.filter((path) => base.has(path) && !contents.has(base.get(path)!) && at(local, path) !== at(site, path));
+      const known = unknown.includes(DOC_MANIFEST) ? [] : inStore.filter((path) => !unknown.includes(path));
+      const was = new Map(known.flatMap((path) => (base.has(path) ? [[path, contents.has(base.get(path)!) ? base.get(path)! : at(local, path)!] as const] : [])).filter(([, etag]) => !!etag));
+      join(await mergeStore(o.stores, record, { base: tree(known, was), local: tree(inStore, local), site: tree(inStore, site) }, answersFor(isStore)), isStore);
+      await step('joined');
     }
-    conflicts.push(...merged.conflicts.filter((conflict) => !conflicts.some((one) => one.path === conflict.path)));
-    merges.push(...merged.merged);
   }
   const blobs = all.filter(isBlob);
   // A blob one side deleted stays while a joined file names it: they are read for that.
@@ -362,7 +437,7 @@ async function exchangeOnce(copy: SyncedCopy, o: SyncOptions, done: SyncDone, x:
   await step('ready');
 
   // 7. A version of the folder as it is, then the pictures and films it will name: they are harmless by themselves.
-  const replaced = home.filter((path) => !isBlob(path) && !isTheirs(path) && !isComment(path));
+  const replaced = home.filter((path) => !isBlob(path) && !isTheirs(path) && !isStore(path) && !isComment(path));
   if (home.length) {
     if (replaced.length) await o.keepVersion(record, replaced, 'here');
     await step('versioned');
@@ -388,7 +463,7 @@ async function exchangeOnce(copy: SyncedCopy, o: SyncOptions, done: SyncDone, x:
   const taken = (paths: readonly string[]): void => {
     for (const path of paths) if (!done.merged.has(path)) done.sent.add(path);
   };
-  if (writes.length) await send(copy, o, x, { client, contents, next, site: there, before: site, writes, took, taken });
+  if (writes.length) await send(copy, o, x, { client, contents, next, site: there, before: site, writes, isStore, took, taken });
   const goal = joinedAbout.about;
   if (goal.title !== siteTitle && !about.fromContent && goal.title !== state.titleRefused) {
     try {
@@ -419,7 +494,23 @@ async function exchangeOnce(copy: SyncedCopy, o: SyncOptions, done: SyncDone, x:
     save();
     await step('coming');
   }
+  const inFolder = files.filter(isStore);
+  if (inFolder.length) {
+    // It compares the files it writes. The others of the doc or the workbook were joined with them, and count too.
+    const now = folder(current(), copy, o);
+    if ([...now.keys(), ...local.keys()].some((path) => isStore(path) && at(now, path) !== at(local, path))) throw new Moved('folder');
+    const writes = inFolder.map((path) => ({ path, if_match: at(local, path), content: next.has(path) ? Buffer.from(contents.get(next.get(path)!)).toString('base64') : null }));
+    if (!(await applyStore(o.stores, record, writes, o.siteName(remote)))) throw new Moved('folder');
+    for (const path of inFolder) {
+      copy.etags.forget(path);
+      set(local, path, at(next, path));
+    }
+    state.written.push(...inFolder);
+    save();
+    await step('wrote the store');
+  }
   for (const path of files) {
+    if (isStore(path)) continue;
     if (etagNow(root, path) !== at(local, path)) throw new Moved('folder');
     const etag = at(next, path);
     if (etag) put(root, path, contents.get(etag), local, copy.etags);
@@ -438,7 +529,7 @@ async function exchangeOnce(copy: SyncedCopy, o: SyncOptions, done: SyncDone, x:
   const fresh = current();
   const came = [...new Set([...Object.keys(state.coming), ...files])];
   for (const path of came) if (!done.merged.has(path)) done.received.add(path);
-  const people = came.filter((path) => !isComment(path) && !isBlob(path) && !isTheirs(path) && !agents.has(path));
+  const people = came.filter((path) => !isComment(path) && !isBlob(path) && !isTheirs(path) && !(isStore(path) && basename(path).startsWith('.')) && !agents.has(path));
   const now = new Date().toISOString();
   const patch: Partial<ArtifactRecord> = { updatedAt: fresh.updatedAt };
   patch.remote = { ...fresh.remote, base: Object.fromEntries([...next].sort(([a], [b]) => (a < b ? -1 : 1))), syncedAt: now };
@@ -462,7 +553,9 @@ async function exchangeOnce(copy: SyncedCopy, o: SyncOptions, done: SyncDone, x:
   }
   await step('record');
   // Before the state forgets which they were.
-  for (const { path } of state.conflicts) removeVersions(root, path);
+  for (const file of new Set(state.conflicts.map(({ path }) => fileOf(path)))) removeVersions(root, file);
+  // A session that was not there meanwhile has nothing to ask the person any more.
+  if (state.told.length) o.settled(fresh);
   // What the page sent while this ran is not in it.
   state.people = Object.fromEntries(Object.entries(state.people).filter(([, when]) => when >= x.since));
   state.agents = state.agents.filter((path) => !agents.has(path));
@@ -472,7 +565,7 @@ async function exchangeOnce(copy: SyncedCopy, o: SyncOptions, done: SyncDone, x:
   delete state.look;
   save();
   await step('state');
-  o.kept.collect(id, keptOf(o.store.require(id)));
+  o.kept.collect(id, keptOf(o.store.require(id), type));
   await step('collected');
   // Something else changed there between its manifest and what was sent: read it too.
   return through !== undefined && seen > through ? 'news' : 'done';
@@ -532,6 +625,9 @@ async function agreed(copy: SyncedCopy, o: SyncOptions, { local, base, current, 
   const { state, id } = copy;
   const site = new Map(there);
   if (!unfinished(state)) return site;
+  // Those of a store are written by its type server, which this computer may not have heard of again.
+  const { isStore } = pathsOf(o.typeOf(current()));
+  for (const [path, etag] of Object.entries(state.coming)) if (isStore(path) && !state.written.includes(path) && at(local, path) === etag && at(base, path) !== etag) state.written.push(path);
   const files = Object.entries(state.sending);
   const landed = ([path, { site: before, sent }]: [string, SendingFile]): boolean => at(there, path) !== before && sent.includes(at(there, path));
   const behind = ([path, { site: before, sent }]: [string, SendingFile]): boolean => at(there, path) !== sent.at(-1) && (at(there, path) === before || sent.includes(at(there, path)));
@@ -542,6 +638,9 @@ async function agreed(copy: SyncedCopy, o: SyncOptions, { local, base, current, 
     return site;
   }
   for (const [path, { local: from, sent }] of files) {
+    // A workbook's log goes there with the site's edits first. Its join finds the ones of here among them by their ids,
+    // and needs a log that both sides begin with.
+    if (path === SHEET_LOG) continue;
     if (!state.written.includes(path) && at(there, path) === sent.at(-1) && at(base, path) !== sent.at(-1)) set(base, path, from);
   }
   for (const path of state.written) set(base, path, state.coming[path] ?? null);
@@ -569,13 +668,24 @@ class Contents {
   private readonly client: LinkClient;
   private readonly kept: ReplicaStore;
   private readonly sides: { local: Etags; site: Etags; base: Etags };
+  private readonly isTheirs: (path: string) => boolean;
+  private readonly parts = new Map<string, FileParts>();
 
-  constructor(id: string, root: string, client: LinkClient, kept: ReplicaStore, sides: { local: Etags; site: Etags; base: Etags }) {
+  constructor(id: string, root: string, client: LinkClient, kept: ReplicaStore, sides: { local: Etags; site: Etags; base: Etags }, isTheirs: (path: string) => boolean) {
     this.id = id;
     this.root = root;
     this.client = client;
     this.kept = kept;
     this.sides = sides;
+    this.isTheirs = isTheirs;
+  }
+
+  /** The version of a part of a file; `null` when the file has none, or is not here. */
+  part(path: string, etag: string | null): string | null {
+    if (!etag || !this.known(etag)) return null;
+    let parts = this.parts.get(etag);
+    if (!parts) this.parts.set(etag, (parts = new FileParts(fileOf(path), this.get(etag))));
+    return parts.version(partOf(path)!)?.etag ?? null;
   }
 
   add(bytes: Uint8Array): string {
@@ -662,7 +772,7 @@ class Contents {
   /** Whether one of the joined files names the blob: one that is still used is not deleted. */
   names(next: Etags, blob: string): boolean {
     const name = basename(blob);
-    for (const [path, etag] of next) if (!isBlob(path) && !isTheirs(path) && Buffer.from(this.bytes.get(etag) ?? this.get(etag)).includes(name)) return true;
+    for (const [path, etag] of next) if (!isBlob(path) && !this.isTheirs(path) && Buffer.from(this.bytes.get(etag) ?? this.get(etag)).includes(name)) return true;
     return false;
   }
 }
@@ -724,6 +834,19 @@ function titleIn(type: TypeInfo | null, next: Etags, contents: Contents): string
   }
 }
 
+/**
+ * What each side has where a conflict is: its file, or the part of a doc or a workbook. An answer counts while the version
+ * it was not given to is still the one the person saw.
+ */
+function versionsAt(path: string, sides: Record<'base' | 'local' | 'site', Etags>, contents: Contents): KeptConflict['etags'] {
+  const file = fileOf(path);
+  const files = { base: at(sides.base, file), local: at(sides.local, file), site: at(sides.site, file) };
+  if (partOf(path) === null) return files;
+  const parts = { base: contents.part(path, files.base), local: contents.part(path, files.local), site: contents.part(path, files.site) };
+  // Neither side has a part of that name: it is of the file as a whole.
+  return parts.local === null && parts.site === null ? files : parts;
+}
+
 /** Step 6: the three versions of each conflict beside the folder's own files, and the conflicts in the state. */
 async function keepConflicts(
   copy: SyncedCopy,
@@ -736,8 +859,14 @@ async function keepConflicts(
 ): Promise<void> {
   const { state } = copy;
   const kept: KeptConflict[] = [];
+  /** The versions as files, once for a file however many conflicts are in it. */
+  const written = new Map<string, KeptConflict['files']>();
   for (const conflict of conflicts) {
-    const { path } = conflict;
+    const path = fileOf(conflict.path);
+    if (written.has(path)) {
+      kept.push({ ...conflict, files: written.get(path)!, etags: versionsAt(conflict.path, { base, local, site }, contents) });
+      continue;
+    }
     const side = async (etags: Etags): Promise<Uint8Array | null> => {
       const etag = at(etags, path);
       if (!etag || contents.has(etag)) return etag ? contents.get(etag) : null;
@@ -747,13 +876,16 @@ async function keepConflicts(
       ? { base: Object.keys(about.base).length ? aboutText(about.base) : null, local: aboutText(about.local), site: aboutText(about.site) }
       : { base: await side(base), local: await side(local), site: await side(site) };
     const etag = (bytes: Uint8Array | null): string | null => (bytes ? etagOf(bytes) : null);
-    kept.push({ ...conflict, files: writeVersions(root, path, versions), etags: { base: etag(versions.base), local: etag(versions.local), site: etag(versions.site) } });
+    written.set(path, writeVersions(root, path, versions));
+    const etags = path === conflict.path ? { base: etag(versions.base), local: etag(versions.local), site: etag(versions.site) } : versionsAt(conflict.path, { base, local, site }, contents);
+    kept.push({ ...conflict, files: written.get(path)!, etags });
   }
-  for (const { path } of state.conflicts) if (!kept.some((conflict) => conflict.path === path)) removeVersions(root, path);
+  for (const file of new Set(state.conflicts.map((conflict) => fileOf(conflict.path)))) if (!written.has(file)) removeVersions(root, file);
   state.conflicts = kept;
+  const open = new Set(kept.map((conflict) => conflict.path));
   // An answer to versions that are gone counts no more; one to another conflict waits for the rest.
-  state.answers = state.answers.filter((answer) => !kept.some((conflict) => conflict.path === answer.path));
-  state.told = state.told.filter((path) => kept.some((conflict) => conflict.path === path));
+  state.answers = state.answers.filter((answer) => !open.has(answer.path));
+  state.told = state.told.filter((path) => open.has(path));
   o.kept.write(copy.id, state);
   o.conflicted(o.store.require(copy.id), copy);
 }
@@ -772,14 +904,14 @@ async function send(
   copy: SyncedCopy,
   o: SyncOptions,
   { local, numbers, step, save, current }: Exchange,
-  s: { client: LinkClient; contents: Contents; next: Etags; site: Map<string, string>; before: Etags; writes: readonly string[]; took: (answer: LinkFilesResult) => void; taken: (paths: readonly string[]) => void },
+  s: { client: LinkClient; contents: Contents; next: Etags; site: Map<string, string>; before: Etags; writes: readonly string[]; isStore: (path: string) => boolean; took: (answer: LinkFilesResult) => void; taken: (paths: readonly string[]) => void },
 ): Promise<void> {
   const { id, state } = copy;
   const { client, contents, next, site, before, writes } = s;
   const { limits } = await o.hub.hello(current().remote.name, LIMITS_MS);
   const maxBody = limits?.maxBodyBytes > 0 ? limits.maxBodyBytes : 50 << 20;
   const maxFile = limits?.maxFileBytes > 0 ? limits.maxFileBytes : maxBody;
-  const tooLarge = (what: string): OpenArtifactsError => new OpenArtifactsError('too_large', `${what} than ${client.host} takes. Nothing of the change was sent.`, { status: 413 });
+  const tooLarge = (what: string): OpenArtifactsError => new NotTaken('too_large', `${what} than ${client.host} takes. Nothing of the change was sent.`, { status: 413 });
 
   const sized = (path: string): number => {
     const etag = at(next, path);
@@ -867,7 +999,14 @@ async function send(
     if (!rest.length) return;
   }
   await remember();
-  const answer = await client.writeFiles(id, rest.map(writeOf), true);
+  const answer = await client.writeFiles(id, rest.map(writeOf), true).catch(async (error: unknown) => {
+    const { status } = error as OpenArtifactsError;
+    if (!rest.some(s.isStore) || status === undefined || !REFUSED.has(status)) throw error;
+    // It wrote nothing.
+    state.sending = earlier;
+    save();
+    throw await notTaken(error as OpenArtifactsError, o, current());
+  });
   await step('answered');
   if (answer.refused || (answer.results ?? []).some((result) => 'conflict' in result && result.conflict)) {
     // Nothing was written: nothing is on its way but what an earlier one left there.

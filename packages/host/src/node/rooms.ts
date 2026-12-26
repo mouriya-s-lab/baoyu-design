@@ -33,7 +33,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Duplex } from 'node:stream';
 import { SHELL_PARAMS, artifactIdOf, artifactUrl, shellPath, type OpenArtifactsErrorCode, type TypeApiPresence, type TypeApiWakeResult } from '@openartifactsai/protocol';
 import type { Viewer } from '@openartifactsai/runtime/capabilities';
-import { createTypeServer, folderFiles, isTypeName, readArtifactTitle, TITLE_FROM, type HostedSystemSource, type TypeApiLike, type TypeServer, type TypeServerHosting } from '@openartifactsai/type-server';
+import { createTypeServer, folderFiles, isTypeName, readArtifactTitle, TITLE_FROM, type ArtifactTurn, type HostedSystemSource, type TypeApiLike, type TypeServer, type TypeServerHosting } from '@openartifactsai/type-server';
 import { AccessCache, refKey, type AccessCacheOptions, type PrincipalRef } from '../core/authz/access.ts';
 import type { Catalog } from '../core/catalog/catalog.ts';
 import type { HostEvents } from '../core/events.ts';
@@ -104,7 +104,7 @@ export interface HostRooms {
   /** Gives artifacts whose files changed a new change number. Whoever writes an artifact's files tells it. */
   readonly changes: ChangeWatch;
   /** Runs `task` while nothing else here writes the artifact's files: not a page or an action, nor another task of this. */
-  exclusive<T>(id: string, task: () => Promise<T>): Promise<T>;
+  exclusive<T>(id: string, task: (turn: ArtifactTurn) => Promise<T>): Promise<T>;
   /**
    * The page address the Shell frames for this principal, `<content origin>/<type>/<page token>/?open_artifacts_shell=<app
    * origin>` (as a daemon's `OpenResult.url`), the same without the parameter (`pageUrl`), and the token. Mints the token.

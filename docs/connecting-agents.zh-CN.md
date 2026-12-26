@@ -222,7 +222,7 @@ Published to work: https://artifacts.example.com/a/art_0mwrwt1jtf8c269e185698c2e
 A copy stays on this computer, at http://127.0.0.1:4978/a/art_0mwrwt1jtf8c269e185698c2e: go on working there. It syncs by itself, or with open-artifacts sync art_0mwrwt1jtf8c269e185698c2e.
 ```
 
-在站点上编辑的作品（例如 Docs 和 Sheets）没有最后一行（见[下文](#在站点上编辑实时)）。
+在站点上编辑的作品没有最后一行（见[下文](#在站点上编辑实时)）；站点需要更新才支持 Docs 和 Sheets 的副本时，它们就是这样。
 
 标题用内容里声明的标题（文档或白板的名字），没有的话用文件夹名，站点也会让标题跟着内容走。看不出类型的文件夹会被拒绝，
 提示 `No artifact in <folder>.`，修复建议里给出带 `type_url` 的 `adopt` 调用。
@@ -249,8 +249,10 @@ work (https://artifacts.example.com): signed in as Owner, connected
 - **两个地址。** 你电脑上的 `/a/<id>` 打开你的副本。要发给别人的是站点上的地址（`https://…/a/<id>`）。在 Agent 拿到的结果里，
   前者是 `view_url`，后者是 `cloud.view_url`。
 - **站点上的评论和请求**在下一次同步时送到你的 Agent。你在副本里写的评论，下一次同步后出现在站点上。
-- **Docs 和 Sheets 在站点上编辑**（见[在站点上编辑](#在站点上编辑实时)），因为它们的内容由站点自己保存。在这台电脑开始保留
-  本地副本之前发布的作品，以及[用令牌登录](#提前配置电脑)的电脑发布的作品也是这样，直到你另作选择。
+- **Docs 和 Sheets** 和其他作品一样有副本，同步取回的内容直接出现在打开的页面上，不用刷新。前提是站点支持：站点需要更新时，
+  它们在站点上编辑（见[在站点上编辑](#在站点上编辑实时)）。站点后来更新了，它们也留在那里，直到你另作选择。在这台电脑开始保留
+  本地副本之前发布的作品，以及[用令牌登录](#提前配置电脑)的电脑发布的作品也是这样。
+- **版本历史**跟着副本走，只有文档的标签页是两边各有一份：每次同步会把取回的内容记成一个版本。
 - **截图和导出**由 Agent 在你的电脑上、用这份副本完成。
 - **分享需要站点。** 谁能打开作品由站点决定。你电脑上的分享面板通过站点读取和修改，所以只有站点连得上时才能用。
 - 没人改动的副本不会给站点带来任何请求。
@@ -282,7 +284,8 @@ art_0mwrwt1jtf8c269e185698c2e "Team board": Sent 1 file to work.
 （`Artifact {action: "sync", url}`）。
 
 一次同步要么全部完成，要么什么都没发生：站点上的人不会看到一半的结果。站点没有回应时，改动留在你的副本里，daemon 会再试，
-先是 30 秒后，最后是每 30 分钟一次。`open-artifacts remote status` 说明每个作品的情况：`in sync`、
+先是 30 秒后，最后是每 30 分钟一次。站点回答说收不下某个文档或表格时（所有者在那里锁定了它、它对站点来说太大，或者站点退回了
+不支持它们的版本），副本会写明原因，保留你的改动；你再改动或要求同步时会再试，另外每 30 分钟试一次。`open-artifacts remote status` 说明每个作品的情况：`in sync`、
 `2 changes waiting for the next sync`、`sync failed (…): …`，或者在等你选择。细节在 `daemon.log` 里。
 
 如果 daemon 无法替换文件夹里的某个文件（`EPERM`、`EACCES`），会保留原文件，稍后再试。请检查应用能否写入那个文件，再运行
@@ -290,8 +293,9 @@ art_0mwrwt1jtf8c269e185698c2e "Team board": Sent 1 file to work.
 
 ### 两边改了同一处时
 
-改的是不同的文件、幻灯片、元素或字段时，两边的改动会合并。你和站点上的人把同一处改成了不同的样子，或者一边删掉了另一边改过的
-东西时，同步会停下来问你。哪一边都不会自动胜出；每个这样的文件都有了答案之前，这个作品不会送出任何内容。期间你可以继续编辑它，
+改的是不同的文件、幻灯片、元素或字段时，两边的改动会合并。文档里的文字也会合并，两边写在同一段里也一样（两边把同一处文字换成不同的说法时除外）；
+表格的单元格、行和格式同样如此。你和站点上的人把同一处改成了不同的样子，或者一边删掉了另一边改过的东西时，同步会停下来问你。哪一边都不会自动胜出；
+每一处都有了答案之前，这个作品不会送出任何内容。期间你可以继续编辑它，
 其他作品照常同步。
 
 ```bash
@@ -307,10 +311,29 @@ art_0mwrwt1jtf8c269e185698c2e "Launch plan": Nothing was sent to work: 1 file ch
 ```
 
 - `--mine <path>` 用你电脑上的版本，`--site <path>` 用站点上的版本，`--both <path>`（有这个选项时）把两份都留下，成为两项。
-  在一条命令里给每个文件一个答案。还有东西在等时，命令的退出码是 1。
+  在一条命令里给每个路径一个答案。路径 `all` 回答剩下的全部：`--site slides/title.html --mine all`。还有东西在等时，命令的
+  退出码是 1。
 - 想自己合并，就读那三个版本（`base` 是两边上一次相同时的内容），在作品文件夹里把文件写成你要的样子，再用 `--mine` 回答。
   Agent 会收到冲突的通知，可以替你做；如果某个选择会丢掉别人写的内容，它会先问你。
 - 作品的页面上也有同样的选择。
+
+在文档或表格里，一处冲突是一个位置：两边都改写了同一处文字的段落，一边删掉、另一边又写过的段落，两边都改过的名字，
+两边都填过的单元格。它的路径里有 `#`，
+命令会显示两边在那里各是什么：
+
+```
+art_0mwrwt1jtf8c269e185698c2e "Budget": Nothing was sent to work: 2 places changed on both sides in a way that cannot be joined without a choice.
+  sheet/edits.jsonl#sht_k3.0/row_k3.1/col_k3.1 (Costs!B2): changed here and on work; both changed value
+    here: 1300
+    on work: 1400
+    take this computer's: --mine "sheet/edits.jsonl#sht_k3.0/row_k3.1/col_k3.1"   the site's: --site "sheet/edits.jsonl#sht_k3.0/row_k3.1/col_k3.1"
+    to compare: base _agent/conflicts/sheet/edits.jsonl/base, local _agent/conflicts/sheet/edits.jsonl/local, site _agent/conflicts/sheet/edits.jsonl/site
+  …
+```
+
+单元格很多时（例如两边都往同样的行里粘贴过），按它们占的区域显示（`Costs!A2:C40`），一个区域一个答案。冲突很多时，命令只打印前
+20 处。用文件的路径（`sheet/edits.jsonl`）可以回答这个文件里的每一处；给某一处的答案，优先于给它所在区域、文件或 `all` 的答案。
+想自己合并某一处，就在页面上改文档或表格，或者让 Agent 改，再用 `--mine` 回答。它们的文件不能直接编辑。
 
 ### 在站点上编辑（实时）
 

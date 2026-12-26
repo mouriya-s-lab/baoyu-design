@@ -24,7 +24,7 @@
 
 import { OpenArtifactsError, type LinkFile, type LinkWrite, type LinkWriteResult, type OpenArtifactsErrorCode } from '@openartifactsai/protocol';
 import type { Viewer } from '@openartifactsai/runtime/capabilities';
-import type { PrincipalRef } from '@openartifactsai/host';
+import type { LinkWriteOptions, PrincipalRef } from '@openartifactsai/host';
 import type { ImportLimits } from '@openartifactsai/type-server';
 import type { ArtifactRoom, RoomStats } from './room.ts';
 
@@ -55,7 +55,7 @@ export function isRoomCall(request: Request): boolean {
 function statusOfError(error: unknown): number {
   const status = (error as { status?: unknown }).status;
   if (typeof status === 'number') return status;
-  if (error instanceof OpenArtifactsError) return 400;
+  if (error instanceof OpenArtifactsError) return error.code === 'too_large' ? 413 : 400;
   return 500;
 }
 
@@ -96,8 +96,8 @@ export async function handleRoomCall(room: ArtifactRoom, host: RoomCallHost, req
       }
       case 'files': {
         await room.ready(id);
-        const body = (await request.json()) as { writes: LinkWrite[]; author: string; atomic?: boolean };
-        return Response.json(await room.writeFiles(body.writes, body.author, { atomic: body.atomic === true }));
+        const { writes, author, ...options } = (await request.json()) as { writes: LinkWrite[]; author: string } & LinkWriteOptions;
+        return Response.json(await room.writeFiles(writes, author, options));
       }
       case 'create': {
         const body = (await request.json()) as { type: string; title: string; typeUid?: unknown; typeSource?: unknown };
@@ -232,8 +232,8 @@ export class RoomClient {
     }
   }
 
-  async writeFiles(writes: LinkWrite[], author: string, options: { atomic?: boolean } = {}): Promise<LinkWriteResult[]> {
-    return (await this.call('files', { method: 'POST', json: { writes, author, ...(options.atomic ? { atomic: true } : {}) } })).json() as Promise<LinkWriteResult[]>;
+  async writeFiles(writes: LinkWrite[], author: string, options: LinkWriteOptions = {}): Promise<LinkWriteResult[]> {
+    return (await this.call('files', { method: 'POST', json: { writes, author, ...options } })).json() as Promise<LinkWriteResult[]>;
   }
 
   /**

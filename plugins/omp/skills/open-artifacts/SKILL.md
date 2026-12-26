@@ -3,7 +3,7 @@ name: open-artifacts
 description: Make an Open Artifacts (a slide deck, a design canvas, a whiteboard, a data dashboard, a doc, a short animated motion piece, …) as a folder of files that opens as a live local page where the person views, edits, comments and exports, with their comments coming back to you. Use when the person types `/open-artifacts <type> <what to make>`, or asks for something they will look at closely, keep, change, comment on or present - a presentation, pitch or talk deck; app screens, a mockup, a landing page, a poster, flyer or graphic, or "a few options" to look at; a brainstorm or retro board, a flowchart or an architecture sketch; a dashboard, KPI tracker or recurring report from their data; a document, report, proposal, plan, spec, memo or notes to keep, share or comment on; a short animated video, an explainer, a promo or a GIF; a widget or mini game - or asks to keep or share a diagram you drew, or to make an Open Artifacts template or type. Not for answers read once, code, or a file in a format they named.
 argument-hint: <type> <what to make>
 generated-by: open-artifacts 0.37.1
-etag: c448e9f455baf5c8
+etag: f58b47d65c4c086e
 ---
 
 # Make an artifact: `/open-artifacts <type> <what to make>`
@@ -240,11 +240,11 @@ For local sharing or administration, check `open-artifacts config get agentAcces
 - To share it, `Artifact {action: "open", url, panel: "share"}` opens its Share panel for the person; to export
   (PDF, PPTX, PNG, …), `panel: "export"`. A live address alone grants no access. Deleting a shared artifact keeps its link live:
   tell the person when the delete answer says `web_share`.
-- **An artifact published to a site** (its results have `cloud`) keeps a whole copy on this computer, except docs and
-  sheets: work on it as on any other. `view_url` opens the copy here; to give someone a link, use
-  `cloud.view_url`, its address on the site. It syncs by itself after your turn. Call
-  `Artifact {action: "sync", url}` when the person wants it there now. When the result lists `conflicts`, do what
-  its `next` says: read the three versions, write the joined file and answer `mine`, or ask the person when a
+- **An artifact published to a site** (its results have `cloud`) keeps a whole copy on this computer: work on it as on
+  any other. `view_url` opens the copy here; to give someone a link, use `cloud.view_url`, its address on the
+  site. It syncs by itself after your turn. Call `Artifact {action: "sync", url}` when the person wants it there
+  now. When the result lists `conflicts`, do what its `next` says: read what each side has, join them (a file at
+  its path; a place in a doc or a sheet with the type's own actions) and answer `mine`, or ask the person when a
   choice would drop what someone wrote. Pass `mode` only when they ask to edit it on the site (`live`) or here
   (`local`). `open-artifacts pull <link>` makes the copy on this computer of an artifact they made on another.
 - **Library folders** (`open-artifacts folder …`, the folders of the library page, not places on disk):

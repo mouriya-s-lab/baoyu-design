@@ -17,7 +17,7 @@
  * the object ends before the number is given, the next instance gives it, at the alarm or when it is asked for something.
  */
 
-import { linkSynced } from '@openartifactsai/protocol';
+import { linkSynced, ownStorePath } from '@openartifactsai/protocol';
 import { onCommitted } from './fs/watch.ts';
 
 /** How long after a write its number is given, ms: a page's grouped reports (a second) come first. */
@@ -86,7 +86,8 @@ export class RoomChanges {
     }
     if (this.#kept) this.#schedule();
     return onCommitted(root, (paths) => {
-      const travel = paths.filter((path) => linkSynced(path));
+      // What a doc or workbook keeps for this copy alone is no news to another.
+      const travel = paths.filter((path) => linkSynced(path) && !ownStorePath(path));
       if (travel.length === 0) return;
       for (const path of travel) this.#waiting.paths.add(path);
       this.#wait();

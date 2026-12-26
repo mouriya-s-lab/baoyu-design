@@ -6,7 +6,8 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { OpenArtifactsError, type ArtifactRecord, type ConflictAnswer, type LocalRefusal, type ReplicaConflict, type ReplicaMode, type ReplicaStatus, type ReplicaSyncResult } from '@openartifactsai/protocol';
+import { OpenArtifactsError, type ArtifactRecord, type ConflictAnswer, type LocalRefusal, type ReplicaConflict, type ReplicaMode, type ReplicaSide, type ReplicaStatus, type ReplicaSyncResult, type ReplicaVersionText } from '@openartifactsai/protocol';
+import { readVersion } from '../src/replica/conflicts.ts';
 import type { Replicas, SyncReason } from '../src/replica/types.ts';
 import type { ArtifactStore } from '../src/store.ts';
 import { tempDir } from './helpers.ts';
@@ -41,6 +42,8 @@ export class FakeReplicas implements Replicas {
   /** What the next sync of an artifact did; its status is {@link given} after `then`. */
   next = new Map<string, Partial<Omit<ReplicaSyncResult, 'status'>> & { then?: Partial<ReplicaStatus> }>();
   refuses: LocalRefusal | null = null;
+  /** What a side has of a part of a doc or a workbook: `<path> <side>` → its words. */
+  words = new Map<string, string | null>();
   pulled: string[] = [];
   private listeners = new Set<(status: ReplicaStatus) => void>();
 
@@ -82,10 +85,17 @@ export class FakeReplicas implements Replicas {
     return { sent: [], received: [], merged: [], delivered: 0, ...did, status: this.status(id)! };
   }
 
+  version(id: string, path: string, side: ReplicaSide): ReplicaVersionText | null {
+    const file = this.status(id)?.conflicts.find((conflict) => conflict.path === path)?.files[side];
+    if (!file) return null;
+    const words = this.words.get(`${path} ${side}`);
+    return words === undefined ? readVersion(this.store.authorizedRoot(this.store.require(id)), file) : { text: words, bytes: Buffer.byteLength(words ?? '') };
+  }
+
   async setMode(id: string, mode: ReplicaMode, options?: { returnsToLocal?: boolean }): Promise<ReplicaStatus> {
     this.modes.push({ id, mode, ...(options ? { options } : {}) });
     if (this.given.get(id)?.state === 'conflict') throw new OpenArtifactsError('conflict', 'Its sync waits for a choice.', { status: 409 });
-    if (mode === 'local' && this.refuses) throw new OpenArtifactsError('unsupported', this.refuses === 'type' ? 'Docs are edited on the site.' : 'The site is too old for a copy here.');
+    if (mode === 'local' && this.refuses) throw new OpenArtifactsError('unsupported', 'The site is too old for a copy here.');
     const record = this.store.require(id);
     const { returnsToLocal: _, ...remote } = record.remote!;
     this.store.update(id, { remote: { ...remote, mode, ...(options?.returnsToLocal ? { returnsToLocal: true as const } : {}) } });
@@ -137,6 +147,7 @@ export class FakeReplicas implements Replicas {
     this.pulled = [];
     this.given.clear();
     this.next.clear();
+    this.words.clear();
     this.refuses = null;
   }
 }

@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { WorkspaceDirectory } from '@openartifactsai/protocol/workspace-files';
 import { type DocVisual, drawingIds, keptDrawings, publishedAt, restoredDrawings } from './visuals.ts';
+import { writeAtomic } from '../write-atomic.ts';
 import { takeWriteLock } from '../write-lock.ts';
 import {
   type Block,
@@ -220,6 +221,8 @@ interface SessionsFile {
   sessions: Record<string, SessionRecord>;
   /** The session the CLI writes with. */
   cli?: string;
+  /** The copy of the doc `cli` belongs to ({@link DocStore.copyId}). */
+  copy?: string;
 }
 
 const MAX_PAGE_SESSIONS = 200;
@@ -299,12 +302,8 @@ export function orderBetween(before: string | undefined, after: string | undefin
 /** A sort key after `last`: "V", then "k", "s", "w", … */
 export const orderAfter = (last: string | undefined): string => orderBetween(last, undefined);
 
-function writeAtomic(file: string, text: string): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temp = `${file}.${randomBytes(8).toString('hex')}.tmp`;
-  fs.writeFileSync(temp, text, { flag: 'wx' });
-  fs.renameSync(temp, file);
-}
+/** The tab whose content the file `name` in the doc's folder is (not a deleted tab's), or null. */
+const tabIdOfFile = (name: string): string | null => /^tabs\/([^/]+)\.json$/.exec(name)?.[1] ?? null;
 /** Writes `value` as JSON and returns the text written. */
 const writeJson = (file: string, value: unknown): string => {
   const text = `${JSON.stringify(value, null, 2)}\n`;
@@ -449,9 +448,9 @@ export class DocStore {
   /**
    * Reads the manifest and the sessions again when another process changed them. The counters of the sessions this
    * store holds keep the larger value, so no id is given out twice. Answers what changed for the pages (null: nothing
-   * they show).
+   * they show). `whole`: also when the manifest is as it was.
    */
-  private readAgain(): OutsideWrite | null {
+  private readAgain(whole = false): OutsideWrite | null {
     const manifestText = this.diskText(MANIFEST_FILE);
     const sessionsText = this.diskText(SESSIONS_FILE);
     if (sessionsText !== this.seenSessions) {
@@ -463,11 +462,11 @@ export class DocStore {
         session.next = record.next;
         disk.sessions[sess] = record;
       }
-      disk.cli ??= this.sessionsFile.cli;
+      if (!disk.cli && this.sessionsFile.cli) Object.assign(disk, { cli: this.sessionsFile.cli, copy: this.sessionsFile.copy });
       this.sessionsFile = disk;
       this.seenSessions = sessionsText;
     }
-    if (manifestText === this.seenManifest) return null;
+    if (manifestText === this.seenManifest && !whole) return null;
     const file = path.join(this.root, MANIFEST_FILE);
     if (manifestText === null) throw new StoreError('NOT_A_DOC', `${this.root} holds no doc any more (no ${MANIFEST_FILE}).`);
     const was = this.manifest;
@@ -671,6 +670,39 @@ export class DocStore {
     this.revs.set(tabId, doc.rev);
     this.touch();
     this.saveSessions();
+  }
+
+  /**
+   * Puts files of a doc joined with another copy of it (merge.ts) in the folder, by path in it (`null` deletes): exactly
+   * these bytes, so both copies hold the same. A tab whose words change gets a version by `writer`. The manifest is
+   * written last: until then the doc has the tabs it had. Answers what changed for the pages.
+   */
+  apply(files: ReadonlyMap<string, Uint8Array | null>, writer: Writer): OutsideWrite | null {
+    return this.exclusive(() => {
+      const now = new Date();
+      const changed = [...files].flatMap(([name, bytes]) => {
+        const tabId = tabIdOfFile(name);
+        if (!tabId || !bytes) return [];
+        const before = this.manifest.tabs[tabId] ? this.doc(tabId) : null;
+        const after = docFromDisk(JSON.parse(Buffer.from(bytes).toString('utf8')) as DiskDoc);
+        this.assertFits(before, after);
+        return before ? [{ tabId, before, after }] : [];
+      });
+      for (const { tabId, before, after } of changed) {
+        const recorded = recordWrite(this.history(tabId), before, now.toISOString(), after, writer, now);
+        const dir = this.historyDir(tabId);
+        for (const [rev, state] of recorded.write) writeJson(this.files.resolve(path.join(dir, `${rev}.json`), false), { ...docToDisk(state), ...keptDrawings(this.manifest.visuals, state.blocks) });
+        for (const rev of recorded.remove) fs.rmSync(this.files.resolve(path.join(dir, `${rev}.json`), false), { force: true });
+        writeJson(this.files.resolve(path.join(dir, HISTORY_INDEX), false), recorded.index);
+      }
+      const last = (name: string) => Number(name === MANIFEST_FILE);
+      for (const [name, bytes] of [...files].sort(([a], [b]) => last(a) - last(b))) {
+        const file = this.files.resolve(path.join(this.root, name), false);
+        if (bytes) writeAtomic(file, bytes);
+        else fs.rmSync(file, { force: true });
+      }
+      return this.readAgain(true);
+    });
   }
 
   // ---- history (history.ts) ----
@@ -1104,14 +1136,26 @@ export class DocStore {
     return this.sessionsFile.sessions[sess]?.kind ?? null;
   }
 
-  /** The session CLI writes use (made on first use). */
+  /**
+   * Which copy of the doc this folder is. A doc is copied with its sessions (published, pulled, restored from a backup),
+   * and two copies writing on with one session would give one id to two different things.
+   */
+  private copyId(): string {
+    if (this.lockMode === 'process') return 'host';
+    const { ino, birthtimeMs } = fs.statSync(this.root, { bigint: true });
+    return `${ino.toString(36)}-${birthtimeMs.toString(36)}`;
+  }
+
+  /** The session CLI writes use (made on first use, and anew in a copy of the doc). */
   cliSession(): Session {
-    const existing = this.sessionsFile.cli ? this.sessionOf(this.sessionsFile.cli) : null;
+    const copy = this.copyId();
+    const existing = this.sessionsFile.cli && this.sessionsFile.copy === copy ? this.sessionOf(this.sessionsFile.cli) : null;
     if (existing) return existing;
     let sess = sessionId();
     while (this.sessionsFile.sessions[sess]) sess = sessionId();
     this.sessionsFile.sessions[sess] = { next: 0, kind: 'cli', created: new Date().toISOString() };
     this.sessionsFile.cli = sess;
+    this.sessionsFile.copy = copy;
     return this.sessionOf(sess)!;
   }
 

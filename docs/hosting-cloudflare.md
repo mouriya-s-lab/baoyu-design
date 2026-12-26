@@ -671,9 +671,18 @@ through the hub, a poll, and a signed webhook POST from the hub's alarm). Not ru
 | Upload (`.zip`) | 32 MiB | 100 MiB |
 | Entries per artifact ZIP, including folders | 20,000 | 65,535 |
 | A Link push | 32 MiB, one file up to 16 MiB | 100 MiB, one file up to 64 MiB |
+| A doc or a workbook that syncs from a computer | what fits in memory, see below | 100 MiB, one file up to 64 MiB |
 | Storage per artifact | 10 GB (Paid), 1 GB (Free) | the disk |
 | Catalog | D1: 10 GB (Paid), 500 MB (Free) | the disk |
 | A published type's package (`.zip`) | 16 MiB | the package limits (64 MiB unpacked) |
+
+**Docs and sheets that sync from a computer.** An artifact's object has 128 MB of memory for everything it does. When a
+computer sends a doc or a workbook it joined, the object first estimates what putting it in place takes, and refuses one
+that takes more than 80 MB with `too_large` (413). Nothing is written then, and the artifact stays as it was on both
+sides. For a workbook this goes by the cells ever written in it, not by the size of its file: about 100,000 cells with
+short texts and numbers, about 50,000 formulas, or some 18,000 edits of one cell each. For a doc it goes by the text of
+the tabs that changed: about 300,000 characters. A Node host has no such limit. The numbers were measured in Node and
+under `wrangler dev`, not on Cloudflare.
 
 ## Page artifacts
 

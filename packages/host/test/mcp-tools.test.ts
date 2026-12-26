@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, describe, it, test } from 'node:test';
+import { STORE_ACTIONS } from '@openartifactsai/protocol';
 import { parseConfig } from '../src/core/config.ts';
 import { parseMcpConfig } from '../src/core/mcp/config.ts';
 import { McpStore } from '../src/core/mcp/store.ts';
@@ -304,6 +305,13 @@ describe('MCP tools', () => {
     assert.equal((extra.error as { code: string }).code, 'invalid_argument');
     const reserved = await host.tool(adaToken, 'Artifact', { action: 'call', url, name: 'open-artifacts.db.write' });
     assert.equal((reserved.error as { code: string }).code, 'invalid_argument');
+    // What only a site runs itself, in this spelling and the older one: it never reaches the type server.
+    for (const name of Object.values(STORE_ACTIONS).flatMap((name) => [name, name.replace('open-artifacts.', 'open-artifact.')])) {
+      const ran = host.actions.length;
+      const store = await host.tool(adaToken, 'Artifact', { action: 'call', url, name, args: { files: [], by: { id: 'owner', name: 'Ada' } } });
+      assert.equal((store.error as { code: string }).code, 'invalid_argument', name);
+      assert.deepEqual(host.actions.slice(ran), [], name);
+    }
     const upload = await host.tool(adaToken, 'Artifact', { action: 'call', url, name: 'upload', args: { file: '/etc/passwd' } });
     assert.equal((upload.error as { code: string }).code, 'unsupported');
     const asAsset = await host.tool(adaToken, 'Artifact', { action: 'publish', url, file_path: '/tmp/hero.png', asset: true });

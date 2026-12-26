@@ -31,7 +31,11 @@ export type ConflictKind = 'changed' | 'deleted-here' | 'deleted-there';
 
 /** One thing both sides changed. */
 export interface ReplicaConflict {
-  /** The file, relative to the artifact folder: what an answer names. */
+  /**
+   * The file, relative to the artifact folder, and after `#` the part of it where a doc or a workbook has the conflict
+   * (`doc/tabs/<tab>.json#<block>`, `sheet/edits.jsonl#<sheet>/<row>/<column>`; `<first>..<last>` for a range of cells).
+   * An answer names the whole of it.
+   */
   path: string;
   kind: ConflictKind;
   /** What the person calls it (a slide's or a board's title, "Title"), one line; absent when only the path is known. */
@@ -42,7 +46,7 @@ export interface ReplicaConflict {
   offers: ConflictChoice[];
   /**
    * The three versions as files, relative to the artifact folder (`_agent/conflicts/<path>/base`, `local`, `site`), for
-   * an agent to read and join by hand; `null` where that side has no such file.
+   * an agent to read and join by hand; `null` where that side has no such file. A path with a part has those of its file.
    */
   files: { base: string | null; local: string | null; site: string | null };
 }
@@ -54,7 +58,10 @@ export interface ReplicaConflict {
  */
 export type ReplicaState = 'synced' | 'changed' | 'behind' | 'syncing' | 'conflict' | 'offline' | 'signed_out' | 'failed';
 
-/** Why an artifact stays `live`: its type keeps its contents on the site (Docs, Sheets), or its site is too old. */
+/**
+ * Why an artifact stays `live`: its site is too old for local copies of its type (`site`: Docs and Sheets need
+ * `hello.features.stores`), or its type keeps its contents on the site (`type`, which only an older daemon says).
+ */
 export type LocalRefusal = 'type' | 'site';
 
 /** A published artifact's copy on this computer. */
@@ -94,8 +101,9 @@ export interface ReplicaSyncResult {
   delivered: number;
 }
 
-/** An answer to one conflict. */
+/** An answer to a conflict, or to many at once. */
 export interface ConflictAnswer {
+  /** A conflict's path; a file's, for every conflict in it; or `all`, for every one left. The ones that do not take `use` stay. */
   path: string;
   use: ConflictChoice;
 }
@@ -127,8 +135,8 @@ export const REPLICA_ROUTES = {
   mode: 'artifacts.sync.mode',
   /**
    * `GET ?id=&path=&side=base|local|site` → {@link ReplicaVersionText}: one version of a waiting conflict (its
-   * {@link ReplicaConflict.files}), for the page to show side by side. 404 `not_found` when that conflict is gone or that
-   * side has no file.
+   * {@link ReplicaConflict.files}; for a part of a file, the words or cells it is about), for the page to show side by
+   * side. 404 `not_found` when that conflict is gone or that side has no file.
    */
   version: 'artifacts.sync.version',
   /** `POST {link}` → `{id, url, created}`: a copy here of one of the person's own artifacts on a connected site. */

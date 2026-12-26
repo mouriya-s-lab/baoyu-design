@@ -8,8 +8,10 @@ import { TEST_HOME } from './helpers.ts';
 import assert from 'node:assert/strict';
 import { statSync } from 'node:fs';
 import { after, before, test } from 'node:test';
-import { OpenArtifactsError, archiveIncludes } from '@openartifactsai/protocol';
+import { OpenArtifactsError, archiveIncludes, ownStorePath } from '@openartifactsai/protocol';
 import { archiveKeeps } from '../../type-server/src/archive.ts';
+import { isOwnFile as isDocsOwnFile } from '../../type-server/src/docs/merge.ts';
+import { isOwnFile as isSheetsOwnFile } from '../../type-server/src/sheets/merge.ts';
 import { files } from '../src/paths.ts';
 import { LinkClient, RemotesFile, checkHost, linkDevice, parseLinkEvent, pollDeviceToken, readSse, remoteErrorCode, tokenFields } from '../src/remote.ts';
 import { remoteRemovedText, remoteStatusText } from '../src/remote-status.ts';
@@ -131,6 +133,12 @@ test('the paths a sync carries are the ones the export zip carries', () => {
   for (const path of paths) assert.equal(archiveIncludes(path), archiveKeeps(path), path);
   assert.equal(archiveIncludes('a/../b'), false);
   assert.equal(archiveIncludes(''), false);
+});
+
+test('the files of one copy alone are the ones its type server leaves out of a join', () => {
+  const paths = ['doc/.sessions.json', 'doc/.write.lock', 'doc/.uploads.json', 'doc/.people.json', 'doc/history/t1/3.json', 'doc/history/t1/index.json', 'doc/historyx.json', 'doc/tabs/t1.json', 'doc/doc.json', 'sheet/.write.lock', 'sheet/edits.jsonl', 'sheet/sheet.json', 'sheet/imports/a.csv', 'sheet/versions.json'];
+  // A lock and the list of uploads are in no zip either.
+  for (const path of paths) assert.equal(ownStorePath(path), (path.startsWith('doc/') ? isDocsOwnFile(path) : isSheetsOwnFile(path)) || !archiveKeeps(path), path);
 });
 
 test('device sign-in polls at the interval, waits longer after slow_down, and stores the tokens 0600', async () => {

@@ -631,6 +631,11 @@ connected ([Connecting agents](connecting-agents.md)). On the site you see this 
   answer comes from the catalog alone: no artifact is opened for it.
 - What a computer sends is written whole or not at all: when one of the files was changed on the site meanwhile, none of
   them is, and the computer joins the two versions first.
+- Docs and sheets sync the same way. The computer joins its version with the site's, and the site puts the result in the
+  artifact itself: open pages show it without a reload, and what people type there meanwhile is kept. A doc its owner
+  locked on the site takes nothing from a computer until the lock is off. A doc's versions made by a sync are the
+  owner's when all of it is their own work, else their agent's.
+- `link.hello` says `features.stores` on a site that takes docs and sheets this way.
 - News of changes is kept for each of a person's computers until that one has taken it, 30 days at most. Nothing is lost
   with it: a computer that was away longer still finds every artifact that changed. Comments and requests for the agent
   wait as long as it takes.

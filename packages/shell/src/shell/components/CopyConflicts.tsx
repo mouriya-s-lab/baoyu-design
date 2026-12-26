@@ -2,7 +2,8 @@
  * What changed both here and on the site since the last sync: each item with what either side did, the fields both
  * changed, and the answers it takes, none of them picked for the person. "For the 3 left" answers the rest at once;
  * the end sends every answer in one sync. An item's versions show side by side, and the agent can be asked to join them
- * all by hand. Closing it keeps the answers picked.
+ * all by hand. Closing it keeps the answers picked. Of very many only the first are listed; the rest take the answer for
+ * the ones left.
  */
 
 import { ChevronDown, ChevronRight, LoaderCircle } from 'lucide-react';
@@ -12,7 +13,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { api, errorText } from '../../lib/api.ts';
 import { bytesText } from '../../lib/format.ts';
 import { locale, t } from '../../lib/i18n.ts';
-import { answersToSend, changedLines, choicesForRest, choicesOf, conflictName, conflictSaid, fieldsInWords, undecided, type LocalCopyState } from '../../lib/local-copy.ts';
+import { CONFLICTS_LISTED, answersToSend, changedLines, choicesForRest, choicesOf, conflictName, conflictSaid, fieldsInWords, isPlace, undecided, type LocalCopyState } from '../../lib/local-copy.ts';
 import { answerConflict, answerTheRest, askToJoin, closeConflicts, sendAnswers } from '../copy-actions.ts';
 import { useAgentName } from '../hooks.ts';
 import { useBoot, useShell } from '../store.ts';
@@ -40,13 +41,14 @@ function useVersions(id: string, conflict: ReplicaConflict): Record<ReplicaSide,
 const textOf = (version: Version): string | null => (version && 'text' in version ? version.text : null);
 
 /** One version: its name, then its text with the lines it changed marked, or why there is none. */
-function VersionBox({ name, version, missing, base, className }: { name: string; version: Version; missing: string; base?: string | null; className?: string }) {
+function VersionBox({ name, version, missing, place, base, className }: { name: string; version: Version; missing: string; place: boolean; base?: string | null; className?: string }) {
   const text = textOf(version);
   const changed = useMemo(() => (text === null ? new Set<number>() : changedLines(text, base ?? null)), [text, base]);
   const note =
     version === null ? missing
       : 'failed' in version ? t('conflictNoVersion', { error: version.failed })
-        : text === null ? t('conflictNotText', { size: bytesText(version.bytes) }) : null;
+        : text === null ? (place ? t('conflictNoPreview') : t('conflictNotText', { size: bytesText(version.bytes) }))
+          : text === '' ? t('conflictEmpty') : null;
   return (
     <figure className={cn('m-0 flex min-w-0 flex-col', className)}>
       <figcaption className="mb-1 text-xs font-medium text-fg-muted">{name}</figcaption>
@@ -75,11 +77,12 @@ function Versions({ id, conflict, site }: { id: string; conflict: ReplicaConflic
       </div>
     );
   const base = textOf(versions.base);
+  const place = isPlace(conflict);
   return (
     <div data-conflict-versions="" className="mt-2 grid gap-3 sm:grid-cols-2">
-      <VersionBox name={t('conflictHere')} version={versions.local} missing={t('conflictNoFile')} base={base} />
-      <VersionBox name={t('conflictThere', { site })} version={versions.site} missing={t('conflictNoFile')} base={base} />
-      <VersionBox name={t('conflictBefore')} version={versions.base} missing={t('conflictNoBase')} className="sm:col-span-2" />
+      <VersionBox name={t('conflictHere')} version={versions.local} missing={t('conflictNoFile')} place={place} base={base} />
+      <VersionBox name={t('conflictThere', { site })} version={versions.site} missing={t('conflictNoFile')} place={place} base={base} />
+      <VersionBox name={t('conflictBefore')} version={versions.base} missing={t('conflictNoBase')} place={place} className="sm:col-span-2" />
     </div>
   );
 }
@@ -172,9 +175,14 @@ export function CopyConflicts() {
           </div>
         ) : null}
         <ul className="m-0 list-none p-0">
-          {conflicts.map((conflict) => (
+          {conflicts.slice(0, CONFLICTS_LISTED).map((conflict) => (
             <Conflict key={conflict.path} id={id} conflict={conflict} status={status} answer={answers[conflict.path]} busy={busy} />
           ))}
+          {count > CONFLICTS_LISTED ? (
+            <li data-conflict-more={count - CONFLICTS_LISTED} className="border-t border-line py-3 text-xs text-fg-muted">
+              {t('conflictMore', { count: count - CONFLICTS_LISTED })}
+            </li>
+          ) : null}
         </ul>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-line py-3 text-xs text-fg-muted">
           <span>{t('conflictAgent')}</span>

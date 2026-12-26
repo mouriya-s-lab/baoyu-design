@@ -48,7 +48,8 @@
  *   folder's own marker, rewritten on import) and `history/` (each server's own version history, written by whichever
  *   server watched the change) never travel: a daemon neither pushes nor pulls them, and `link.files` refuses them.
  * - A `link.files` POST is checked as a whole first: one refused path fails the request with 400 `invalid_argument`
- *   and nothing is written, so a daemon only sends paths {@link linkSynced} allows (and never `doc/` or `sheet/`).
+ *   and nothing is written, so a daemon only sends paths {@link linkSynced} allows. Paths under `doc/` and `sheet/` go
+ *   only in an `atomic` request to a host with `hello.features.stores` (see "Syncing from time to time").
  * - A person's edit is what a `files` event names. Files a sync pulls without such an event (`comments.json` after a
  *   reply, a `db` document after the agent's own `link.call` write) are not counted as a person's edit.
  * - `wake` events carry `requests` the way a page's wake does: a comment a person sends to the agent from a page is a
@@ -129,6 +130,12 @@
  *   is passed over with {@link LinkAckRequest.skip}: not sent to it again, still there for the others.
  * - A `link.files` POST with `atomic` writes everything or nothing. {@link LinkWrite.by} says who made each change: a
  *   person's is announced as theirs, to every computer but the one that sent it.
+ * - `hello.features.stores`: such a request may hold files of a doc or a workbook (`doc/`, `sheet/`), which the computer
+ *   joined with what the host has, along with other paths. Each has an `if_match`. The artifact's type server, their one
+ *   writer, puts them in place, so that open pages show them. It may refuse them, and then nothing at all is written: 422
+ *   `invalid_store` (they are no valid doc or workbook, or a workbook has other edits than these go on from), 423
+ *   `locked` (the owner locked the doc), 413 `too_large`. A file each copy keeps for itself (a doc's writing sessions and
+ *   versions) is refused with 400 `invalid_argument`, as these paths are for an artifact whose type keeps no such store.
  */
 
 import { archiveIncludes } from './archive-paths.ts';
@@ -545,8 +552,9 @@ export interface LinkHello {
    * `eventSocket: 1`: {@link LINK_ROUTES.events} also takes a WebSocket handshake (see the module comment).
    * `agents: 1`: {@link LINK_ROUTES.agents} (whether the session of an artifact can be woken).
    * `sync: 1`: {@link LINK_ROUTES.changes}, `atomic` writes with `by`, change numbers and events per computer.
+   * `stores: 1`: `atomic` writes take joined files of a doc or a workbook (`doc/`, `sheet/`).
    */
-  features?: { pages?: 1; types?: 1; requests?: 1; agents?: 1; share?: 1; folders?: 1; eventSocket?: 1; sync?: 1 };
+  features?: { pages?: 1; types?: 1; requests?: 1; agents?: 1; share?: 1; folders?: 1; eventSocket?: 1; sync?: 1; stores?: 1 };
   /** With `features.types`: who may publish a type ({@link TypesPublishPolicy}). */
   typesPublish?: TypesPublishPolicy;
   /**
@@ -652,7 +660,10 @@ export interface LinkRenameResult {
 
 /** One write in {@link LinkFilesRequest}. */
 export interface LinkWrite {
-  /** Path in the artifact folder, `/`-separated. Paths under `doc/` and `sheet/` are refused: the server writes them. */
+  /**
+   * Path in the artifact folder, `/`-separated. The server writes `doc/` and `sheet/`: they are taken only in an
+   * {@link LinkFilesRequest.atomic} request, with an `if_match`, by a host with `features.stores`.
+   */
   path: string;
   /** The new bytes as base64, or `null` to delete the file. */
   content: string | null;
@@ -672,6 +683,11 @@ export interface LinkFilesRequest {
   /**
    * Only with `features.sync`: when any `if_match` does not hold, nothing is written. The results then name the
    * conflicts; the writes that would have gone through have the etag the file still has, and `refused` is set.
+   *
+   * With `features.stores` too it may hold `doc/` and `sheet/` paths, beside others: the host's type server puts them in
+   * the folder (store-sync.ts). A doc or workbook that would not be a valid one is HTTP 422 `invalid_store`, a doc its
+   * owner locked 423 `locked`, one that is too large 413 `too_large`; nothing is written in any of these cases. Files of
+   * one copy alone (`ownStorePath`) are 400 `invalid_argument`.
    */
   atomic?: true;
 }
@@ -848,8 +864,9 @@ export interface LinkUnpublishRequest {
 
 /**
  * Whether a Link sync carries a path of an artifact folder: an archive path ({@link archiveIncludes}) but
- * `.artifact.json` and `history/` (see the module comment). Paths under `doc/` and `sheet/` are carried one way only,
- * from the host (`serverWrittenPath`).
+ * `.artifact.json` and `history/` (see the module comment). Of a live artifact, paths under `doc/` and `sheet/` are
+ * carried one way only, from the host (`serverWrittenPath`); of a local copy both ways, but for the files that belong to
+ * one copy alone (`ownStorePath`).
  */
 export function linkSynced(path: string): boolean {
   return archiveIncludes(path) && path !== '.artifact.json' && path !== 'history' && !path.startsWith('history/');

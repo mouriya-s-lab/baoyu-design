@@ -14,7 +14,7 @@
  *                                                      top-level visits to the page back to its Shell: this).
  *     http://localhost:<port>/_dev/<id>/<call>         the room's calls: POST seed (JSON {path: base64}),
  *                                                      POST import (zip bytes), GET archive, GET manifest,
- *                                                      GET file?path=, POST files ({writes, author}),
+ *                                                      GET file?path=, POST files ({writes, author, atomic, by}),
  *                                                      POST action/<name> (JSON args), GET connected,
  *                                                      POST disconnect ({keep}), GET stats, POST destroy.
  *
@@ -22,7 +22,8 @@
  * this runs (`run_worker_first: false`).
  */
 import { Buffer } from 'node:buffer';
-import type { TypeApiPresence, TypeApiWakeResult } from '@openartifactsai/protocol';
+import type { LinkWriteOptions } from '@openartifactsai/host';
+import type { LinkWrite, TypeApiPresence, TypeApiWakeResult } from '@openartifactsai/protocol';
 import type { Viewer } from '@openartifactsai/runtime/capabilities';
 import { isTypeName } from '@openartifactsai/type-server';
 import { ARTIFACT_HEADER, ArtifactRoom, type AssetsBinding, type RoomHost, type RoomState } from './room.ts';
@@ -166,8 +167,8 @@ export class DevArtifactObject {
       }
       case 'files': {
         await room.ready(id);
-        const body = (await request.json()) as { writes: Parameters<ArtifactRoom['writeFiles']>[0]; author?: string };
-        return Response.json(await room.writeFiles(body.writes, body.author ?? 'dev'));
+        const { writes, author = 'dev', ...options } = (await request.json()) as { writes: LinkWrite[]; author?: string } & LinkWriteOptions;
+        return Response.json(await room.writeFiles(writes, author, options));
       }
       case 'connected':
         await room.ready(id);

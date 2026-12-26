@@ -7,7 +7,7 @@ import { tempDir } from './helpers.ts';
 import { runTestCli, type CliRunResult } from './cli-helper.ts';
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
-import { artifactUrl } from '@openartifactsai/protocol';
+import { artifactUrl, type ReplicaConflict } from '@openartifactsai/protocol';
 import { startDaemon, type Daemon } from '../src/daemon.ts';
 import { CONFLICT, FakeReplicas, GONE, SITE, publishedCopy, siteUrl } from './local-copies-fake.ts';
 
@@ -73,7 +73,7 @@ test('sync names what waits for a choice and how to answer it, and exits 1 until
       '  my notes.txt: deleted here, changed on Work; both changed title',
       '    take this computer\'s: --mine "my notes.txt"   both: --both "my notes.txt"',
       '    to compare: base _agent/conflicts/my notes.txt/base, site _agent/conflicts/my notes.txt/site',
-      `  Answer all of them: open-artifacts sync ${id} --mine <path> --site <path> …   (the files are in ${root})`,
+      `  Answer all of them: open-artifacts sync ${id} --mine <path> --site <path> …, or every one that is left at once: --mine all | --site all   (the files are in ${root})`,
       '',
     ].join('\n'),
   );
@@ -82,6 +82,29 @@ test('sync names what waits for a choice and how to answer it, and exits 1 until
   assert.equal(run.code, 0, run.stderr);
   assert.equal(run.stdout, `${id} "Plan": Sent 1 file to Work.\n`);
   assert.deepEqual(replicas.syncs.at(-1), { id, reason: 'asked', answers: [{ path: 'slides/title.html', use: 'mine' }, { path: 'my notes.txt', use: 'both' }] });
+});
+
+test('conflicts inside a doc or a workbook are said in words, many are counted, and one answer can be for all', async () => {
+  const id = publishedCopy(daemon.store, 'Budget');
+  const cell = (n: number): ReplicaConflict => ({ path: `sheet/edits.jsonl#s1/r.${n}/c.1`, kind: 'changed', label: `Sheet1!B${n}`, offers: ['mine', 'site'], files: { base: null, local: '_agent/conflicts/sheet/edits.jsonl/local', site: '_agent/conflicts/sheet/edits.jsonl/site' } });
+  const conflicts = Array.from({ length: 30 }, (_, k) => cell(k + 1));
+  replicas.given.set(id, { state: 'conflict', changes: 1, conflicts });
+  replicas.words.set(`${conflicts[0]!.path} local`, `Rent\n${'long '.repeat(60)}`).set(`${conflicts[0]!.path} site`, '');
+  replicas.words.set(`${conflicts[1]!.path} local`, null).set(`${conflicts[1]!.path} site`, '1200');
+  const run = await cli(['sync', id]);
+  assert.equal(run.code, 1);
+  const lines = run.stdout.split('\n');
+  assert.equal(lines[0], `${id} "Budget": Nothing was sent to Work: 30 places changed on both sides in a way that cannot be joined without a choice.`);
+  assert.equal(lines[1], '  sheet/edits.jsonl#s1/r.1/c.1 (Sheet1!B1): changed here and on Work');
+  assert.match(lines[2]!, /^    here: Rent long long .{60,120}…$/);
+  assert.equal(lines[3], '    on Work: (nothing)');
+  assert.equal(lines[4], '    take this computer\'s: --mine "sheet/edits.jsonl#s1/r.1/c.1"   the site\'s: --site "sheet/edits.jsonl#s1/r.1/c.1"');
+  assert.deepEqual([lines[7], lines[8]], ['    here: (not text)', '    on Work: 1200']);
+  // Their file is named once.
+  assert.equal(run.stdout.match(/to compare:/g)?.length, 1);
+  assert.match(run.stdout, /\n  and 10 more: --json lists all of them\n  Answer all of them: [^\n]*--mine all \| --site all/);
+  await cli(['sync', id, '--mine', 'all', '--site', conflicts[3]!.path]);
+  assert.deepEqual(replicas.syncs.at(-1)!.answers, [{ path: 'all', use: 'mine' }, { path: conflicts[3]!.path, use: 'site' }]);
 });
 
 test('sync --live and --local change where an artifact is edited; a refusal is said with its reason', async () => {
@@ -99,11 +122,11 @@ test('sync --live and --local change where an artifact is edited; a refusal is s
   assert.match(run.stdout, /--mine slides\/title\.html/);
   replicas.given.delete(id);
 
-  replicas.refuses = 'type';
+  replicas.refuses = 'site';
   const doc = publishedCopy(daemon.store, 'A doc', { mode: 'live' });
   run = await cli(['sync', doc, id, '--local']);
   assert.equal(run.code, 1);
-  assert.equal(run.stdout, `${doc} "A doc": Docs are edited on the site.\n${id} "Modes": This computer and Work hold the same files.\n`);
+  assert.equal(run.stdout, `${doc} "A doc": The site is too old for a copy here.\n${id} "Modes": This computer and Work hold the same files.\n`);
   const json = JSON.parse((await cli(['sync', doc, '--local', '--json'])).stdout) as { artifacts: { failure?: { code: string } }[] };
   assert.equal(json.artifacts[0]!.failure?.code, 'unsupported');
 

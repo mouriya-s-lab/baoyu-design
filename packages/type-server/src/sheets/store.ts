@@ -25,6 +25,10 @@
  * against is the log's last line and no revision is written twice. A turn first ends a last line left without its
  * newline by a write that stopped partway. A log the store cannot read to its end takes no more edits (`logIsDamaged`):
  * nothing past that line is ever read back.
+ *
+ * A sync with another copy of the workbook writes here too (`apply`): the files the two copies joined into (merge.ts).
+ * On the site the log only grows. A copy on a person's computer gets the site's edits before its own, the one case where
+ * a log changes before its end.
  */
 
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -98,9 +102,10 @@ import {
 import { sheetsEngine } from '@openartifactsai/wasm-sheets/node';
 import type { AgentRequest } from '@openartifactsai/runtime/capabilities';
 import { importFileName, looksLikeXlsx, MAX_IMPORT_BYTES, saveImport, zipXlsxParts } from './files.ts';
+import { writeAtomic } from '../write-atomic.ts';
 import { takeWriteLock } from '../write-lock.ts';
-import { appendRefreshOutcome, isSnapshotId, SNAPSHOT_EDIT_FORMAT_VERSION, readRefreshOutcomes, refreshesSize, sliceOfTableFile, tableFileText, writeTableFile } from './tables.ts';
-import { type Widget, WidgetStore } from './widgets.ts';
+import { appendRefreshOutcome, isSnapshotId, SNAPSHOT_EDIT_FORMAT_VERSION, readRefreshOutcomes, type RefreshOutcome, refreshesSize, sliceOfTableFile, tableFileText, writeTableFile } from './tables.ts';
+import { type Widget, WIDGETS_DIR, WidgetStore } from './widgets.ts';
 
 export const SHEET_DIR = 'sheet';
 export const META_FILE = 'sheet.json';
@@ -230,11 +235,7 @@ export function readMeta(sheetDir: string, files?: WorkspaceDirectory): SheetMet
 
 function writeMeta(sheetDir: string, meta: SheetMeta, files?: WorkspaceDirectory): void {
   const requested = path.resolve(sheetDir, META_FILE);
-  const file = files?.resolve(requested, false) ?? requested;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${randomBytes(8).toString('hex')}.tmp`;
-  fs.writeFileSync(temporary, `${JSON.stringify(meta, null, 2)}\n`, { flag: 'wx' });
-  fs.renameSync(temporary, file);
+  writeAtomic(files?.resolve(requested, false) ?? requested, `${JSON.stringify(meta, null, 2)}\n`);
 }
 
 /** The Sheet's meta, written now if the folder has none (a new, empty workbook). */
@@ -252,12 +253,15 @@ export function ensureMeta(sheetDir: string, title = DEFAULT_TITLE, files?: Work
  */
 export function readEdits(sheetDir: string, files?: WorkspaceDirectory): { edits: StoredEdit[]; bytes: number; damaged: number | null } {
   const file = path.resolve(sheetDir, EDITS_FILE);
-  let text: string;
   try {
-    text = fs.readFileSync(files?.resolve(file) ?? file, 'utf8');
+    return parseEdits(fs.readFileSync(files?.resolve(file) ?? file, 'utf8'));
   } catch {
     return { edits: [], bytes: 0, damaged: null };
   }
+}
+
+/** The edits of a log's text, as {@link readEdits} tells them. */
+export function parseEdits(text: string): { edits: StoredEdit[]; bytes: number; damaged: number | null } {
   const edits: StoredEdit[] = [];
   let bytes = 0;
   let damaged: number | null = null;
@@ -514,6 +518,10 @@ export class SheetStore {
   private readAgainWhole(): void {
     this.log(`${EDITS_FILE} changed under the store; reading it again`);
     this.reload();
+    this.startPagesOver();
+  }
+
+  private startPagesOver(): void {
     for (const stream of this.streams) {
       stream.emit(this.snapshotFor(stream.viewer));
       stream.emit(this.clockFrame());
@@ -557,11 +565,94 @@ export class SheetStore {
   }
 
   /**
+   * Puts files of a workbook joined with another copy of it (merge.ts) in the folder, by path in it (`null` deletes):
+   * exactly these bytes, so both copies hold the same. The log is written last, once the engine took every edit it
+   * brings. The pages get the edits of a log that only grew one by one, and start over with one that changed before its
+   * end: the workbook comes `home` with the site's edits before its own. Throws `logNotTaken` for a log this workbook
+   * cannot have; nothing is written then.
+   */
+  apply(files: ReadonlyMap<string, Uint8Array | null>, { home = false }: { home?: boolean } = {}): void {
+    this.turn(() => {
+      const log = files.get(EDITS_FILE);
+      const tried = log === undefined ? null : this.tryLog(log ?? new Uint8Array(), home);
+      const refreshes = (): RefreshOutcome[] => readRefreshOutcomes(this.dir, this.files, 0).outcomes;
+      const told = new Set(refreshes().map((outcome) => JSON.stringify(outcome)));
+      try {
+        const last = (name: string): number => Number(name === EDITS_FILE);
+        for (const [name, bytes] of [...files].sort(([a], [b]) => last(a) - last(b))) {
+          const file = this.files.resolve(path.join(this.dir, name), false);
+          if (bytes) writeAtomic(file, bytes);
+          else fs.rmSync(file, { force: true });
+        }
+      } catch (error) {
+        tried?.drop();
+        throw error;
+      }
+      this.meta = readMeta(this.dir, this.files) ?? this.meta;
+      for (const name of files.keys()) {
+        const widget = name.startsWith(`${WIDGETS_DIR}/`) ? this.widgets.get(path.posix.basename(name, '.json')) : null;
+        if (widget) this.published(widget);
+      }
+      this.dropSessions();
+      tried?.take();
+      this.refreshesRead = refreshesSize(this.dir, this.files);
+      for (const outcome of refreshes()) if (!told.has(JSON.stringify(outcome))) this.tellRefreshOutcome(outcome);
+    });
+  }
+
+  /**
+   * Applies what a new log brings, before anything is written: `take` makes it this store's and tells the pages, `drop`
+   * goes back to the log on disk.
+   */
+  private tryLog(log: Uint8Array, home: boolean): { take: () => void; drop: () => void } {
+    const no = (why: string): AgentError => new AgentError('logNotTaken', `${EDITS_FILE}: ${why}`);
+    const { edits, bytes, damaged } = parseEdits(Buffer.from(log).toString('utf8'));
+    if (damaged !== null) throw no(`line ${damaged} is not an edit.`);
+    if (bytes !== log.length) throw no('its last line is cut short.');
+    const tooNew = edits.find((edit) => edit.v > this.newest);
+    if (tooNew) throw no(`edit ${tooNew.revision} is written in version ${tooNew.v} of the format, and this server knows ${this.newest}.`);
+    const drop = (): void => this.reload();
+    const file = this.files.resolve(path.join(this.dir, EDITS_FILE));
+    const now = fs.existsSync(file) ? fs.readFileSync(file) : new Uint8Array();
+    if (this.damaged === null && Buffer.compare(now, log.subarray(0, now.length)) === 0) {
+      const added = edits.slice(this.revision);
+      for (const edit of added) {
+        const answer = this.applyToWorkbook(edit.ops);
+        if (answer.kind !== 'applied') {
+          drop();
+          throw no(`edit ${edit.revision} does not apply (${String(answer.refusal ?? answer.kind)}).`);
+        }
+        this.edits.push(edit);
+      }
+      const take = (): void => {
+        this.bytesRead = log.length;
+        for (const edit of added) this.broadcast(edit);
+      };
+      return { take, drop };
+    }
+    // A log that cannot be read to its end may be replaced by a whole one.
+    if (!home && this.damaged === null) throw no('it holds other edits than the workbook does now, and a workbook only gets more of them.');
+    const session = this.engine.session();
+    const ops = edits.flatMap((edit) => edit.ops);
+    const answer: EngineMessage = ops.length ? session.answer({ kind: 'apply', ops }) : { kind: 'applied' };
+    if (answer.kind !== 'applied') {
+      session.free();
+      throw no(`its edits do not apply (${String(answer.refusal ?? answer.kind)}).`);
+    }
+    const take = (): void => {
+      this.damaged = null;
+      this.replace(session, edits, log.length);
+      this.startPagesOver();
+    };
+    return { take, drop: () => session.free() };
+  }
+
+  /**
    * Runs `write` as the Sheet's one writer: holding the write lock, with a cut-short last line dealt with and what other
    * processes appended taken in. A store that is the folder's only writer (`watch: 'events'`) makes no lock file.
    * Throws `sheetIsBusy` when another process keeps the lock too long.
    */
-  private turn<T>(write: () => T): T {
+  turn<T>(write: () => T): T {
     const lock = this.files.resolve(path.join(this.dir, WRITE_LOCK_FILE));
     const busy = (): AgentError => new AgentError('sheetIsBusy', 'Another process is writing this Sheet; try again in a moment.');
     const letGo = takeWriteLock(lock, busy, this.watchMode === 'events');

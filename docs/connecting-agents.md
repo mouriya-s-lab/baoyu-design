@@ -252,8 +252,8 @@ Published to work: https://artifacts.example.com/a/art_0mwrwt1jtf8c269e185698c2e
 A copy stays on this computer, at http://127.0.0.1:4978/a/art_0mwrwt1jtf8c269e185698c2e: go on working there. It syncs by itself, or with open-artifacts sync art_0mwrwt1jtf8c269e185698c2e.
 ```
 
-The last line is left out for an artifact that is edited on the site, as docs and sheets are
-([below](#edit-it-on-the-site-live)).
+The last line is left out for an artifact that is edited on the site
+([below](#edit-it-on-the-site-live)), as docs and sheets are on a site that needs an update for their copies.
 
 The title is the one the content declares (a document's or board's name), else the folder's name, and the site keeps
 it in step with the content. A folder whose type cannot be told is refused with `No artifact in <folder>.` and a fix
@@ -285,9 +285,13 @@ changes to the same artifact are joined.
   give other people. An agent's results have the first as `view_url` and the second as `cloud.view_url`.
 - **Comments and requests** made on the site reach your agent with the next sync. A comment you write in your copy is on
   the site after the next one.
-- **Docs and Sheets are edited on the site** ([Edit it on the site](#edit-it-on-the-site-live)): the site keeps their
-  contents itself. So is an artifact that was published before this computer kept local copies, and what a computer
-  [signed in with a token](#set-computers-up-in-advance) publishes, until you choose otherwise.
+- **Docs and Sheets** are copies like the others, and an open page shows what a sync brought without a reload. The site
+  has to take them: on one that needs an update they are edited on the site
+  ([Edit it on the site](#edit-it-on-the-site-live)). When it is updated later, they stay there until you choose
+  otherwise. So does an artifact that was published before this computer kept local copies, and what a computer
+  [signed in with a token](#set-computers-up-in-advance) publishes.
+- **Version history** goes with the copy, but a doc's tabs have one on each side: a sync adds a version with what it
+  brought.
 - **Snapshots and exports** by the agent run on your computer, from the copy.
 - **Sharing needs the site.** Who may open the artifact is decided there. The Share panel on your computer reads and
   changes it through the site, and so works only while the site answers.
@@ -323,8 +327,10 @@ art_0mwrwt1jtf8c269e185698c2e "Team board": Sent 1 file to work.
 same (`Artifact {action: "sync", url}`).
 
 A sync goes through whole or not at all: nobody on the site sees half of it. When the site does not answer, the changes
-stay in your copy and the daemon tries again, first after 30 seconds and at last every 30 minutes. `open-artifacts
-remote status` says how each artifact stands: `in sync`, `2 changes waiting for the next sync`, `sync failed (…): …`, or
+stay in your copy and the daemon tries again, first after 30 seconds and at last every 30 minutes. When the site answers
+that it cannot take a doc or a sheet (its owner locked it there, it is too large for the site, or the site went back to
+a version that takes none), the copy says why, keeps your changes, and tries again when you change something or ask, and
+every 30 minutes. `open-artifacts remote status` says how each artifact stands: `in sync`, `2 changes waiting for the next sync`, `sync failed (…): …`, or
 that it waits for a choice. `daemon.log` has the details.
 
 If the daemon cannot replace a file in the folder (`EPERM`, `EACCES`), it keeps the original and tries again later.
@@ -332,9 +338,11 @@ Check that the app may write that file, then run `open-artifacts sync <id>`.
 
 ### When both sides changed the same thing
 
-Changes to different files, slides, elements or fields are joined. When you and someone on the site changed the same
+Changes to different files, slides, elements or fields are joined. So are the words of a doc, also when both sides wrote
+in the same paragraph (but not when both put other words in the place of the same ones), and the cells, rows and formats
+of a workbook. When you and someone on the site changed the same
 thing in different ways, or one deleted what the other changed, the sync stops and asks. Neither side wins by itself,
-and nothing of the artifact is sent until every such file has an answer. You can go on editing the artifact, and your
+and nothing of the artifact is sent until every such place has an answer. You can go on editing the artifact, and your
 other artifacts sync on.
 
 ```bash
@@ -350,12 +358,31 @@ art_0mwrwt1jtf8c269e185698c2e "Launch plan": Nothing was sent to work: 1 file ch
 ```
 
 - `--mine <path>` takes your computer's version, `--site <path>` the site's, and `--both <path>`, where it is offered,
-  keeps both as two items. Give one for each file, in one command. The command ends with exit code 1 while something
-  waits.
+  keeps both as two items. Give one for each path, in one command. The path `all` answers every one that is left:
+  `--site slides/title.html --mine all`. The command ends with exit code 1 while something waits.
 - To join them by hand, read the three versions (`base` is what both sides last had), write the file as you want it in
   the artifact's folder, and answer `--mine`. Your agent is told of the conflict and can do this for you. It asks you
   when a choice would drop what someone wrote.
 - The artifact's page shows the same choice.
+
+In a doc or a workbook, a conflict is one place: a paragraph in which both replaced the same words, or that one side
+deleted and the other wrote in, a name both changed, a cell both filled in. Its path has a `#`, and the command shows what each side has there:
+
+```
+art_0mwrwt1jtf8c269e185698c2e "Budget": Nothing was sent to work: 2 places changed on both sides in a way that cannot be joined without a choice.
+  sheet/edits.jsonl#sht_k3.0/row_k3.1/col_k3.1 (Costs!B2): changed here and on work; both changed value
+    here: 1300
+    on work: 1400
+    take this computer's: --mine "sheet/edits.jsonl#sht_k3.0/row_k3.1/col_k3.1"   the site's: --site "sheet/edits.jsonl#sht_k3.0/row_k3.1/col_k3.1"
+    to compare: base _agent/conflicts/sheet/edits.jsonl/base, local _agent/conflicts/sheet/edits.jsonl/local, site _agent/conflicts/sheet/edits.jsonl/site
+  …
+```
+
+Many cells, as after both sides pasted into the same rows, are shown as the ranges they fill (`Costs!A2:C40`), each
+answered as one. Of many conflicts the command prints the first 20. A file's path (`sheet/edits.jsonl`) answers every
+place in that file, and an answer for one place counts more than one for its range, its file or `all`. To join a place by
+hand, edit the doc or the sheet on its page, or have your agent do it, and answer `--mine`. Its files are not for
+editing.
 
 ### Edit it on the site (live)
 

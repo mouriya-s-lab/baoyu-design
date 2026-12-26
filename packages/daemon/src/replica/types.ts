@@ -10,13 +10,15 @@ import type {
   ConflictChoice,
   LocalRefusal,
   ReplicaMode,
+  ReplicaSide,
   ReplicaStatus,
   ReplicaSyncResult,
+  ReplicaVersionText,
 } from '@openartifactsai/protocol';
 
 // ---- the merge -----------------------------------------------------------------------------------------------------
 
-/** One side's files: path → bytes. Only paths a sync carries (`linkSynced`), without `_blobs/`. */
+/** One side's files: path → bytes. Only paths a sync carries (`linkSynced`), without `_blobs/`; `doc/` and `sheet/` are joined apart (`stores.ts`). */
 export type FileTree = ReadonlyMap<string, Uint8Array>;
 
 /** The artifact's stores as the merge knows them: how a path is joined goes by its type's own format. */
@@ -33,12 +35,16 @@ export interface MergeInput {
 }
 
 /** A conflict as the merge finds it; the service adds where the three versions were written. */
+export type ConflictWords = { base?: string; local?: string; site?: string };
+
 export interface MergeConflict {
   path: string;
   kind: ConflictKind;
   label?: string;
   fields?: string[];
   offers: ConflictChoice[];
+  /** What a side has there, in words, where its file does not say it. */
+  words?: ConflictWords;
 }
 
 export interface MergeOutput {
@@ -75,11 +81,13 @@ export interface Replicas {
   /** Why it cannot be `local`, or `null`. */
   refusal(record: ArtifactRecord): LocalRefusal | null;
   /**
-   * Syncs now, joining a sync under way; `answers` settles conflicts first. Resolves with what was done also when the
+   * Syncs now, joining a sync under way; `answers` settles conflicts first ({@link ConflictAnswer}). Resolves with what was done also when the
    * sync ends in a conflict or fails (`result.status`); throws only for a wrong request (`not_found`, an answer to a
    * path that is no conflict: `invalid_argument`).
    */
   sync(id: string, options?: { reason?: SyncReason; answers?: ConflictAnswer[] }): Promise<ReplicaSyncResult>;
+  /** One side of a conflict as text, `null` when that conflict is gone or that side has no file. */
+  version(id: string, path: string, side: ReplicaSide): ReplicaVersionText | null;
   /** Changes the mode ({@link ReplicaStatus}); throws `unsupported`, or `conflict` while one waits. */
   setMode(id: string, mode: ReplicaMode, options?: { returnsToLocal?: boolean }): Promise<ReplicaStatus>;
   /** A copy here of one of the person's own artifacts on a connected site, by its link. `created: false`: it was here. */

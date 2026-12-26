@@ -691,7 +691,9 @@ After `publish`:
 - If your change and the host's change collide, the host's version wins. Your version is kept under
   `_agent/conflicts/` in the folder. The daemon rechecks the local file after downloading the host's version
   and discards replies from a sync that stopped while the request was in flight.
-- The `doc/` and `sheet/` folders become a read-only mirror of the host.
+- The `doc/` and `sheet/` folders become a read-only mirror of the host. For a computer that keeps a local copy and syncs
+  it, they sync like the other files: it sends them joined, in one `link.files` request with `atomic: true`, and the
+  artifact's type server puts them in place (`features.stores` in `link.hello`).
 - If a local file cannot be replaced, the daemon backs off for that artifact. The next attempt checks both the
   working copy and the latest host manifest. See [how to check sync status](../../docs/connecting-agents.md#check-that-a-change-on-your-computer-reached-the-site).
 - `unpublish` takes the artifact off the host, and the folder is local only again.

@@ -6,10 +6,18 @@
  * The Node host fills it with `nodeLinkServices` (`node/link.ts`); tests may pass fakes.
  */
 
-import type { LinkFile, LinkWrite, LinkWriteResult } from '@openartifactsai/protocol';
+import type { LinkFile, LinkWrite, LinkWriteResult, StoreApplyRequest } from '@openartifactsai/protocol';
 import type { HostEvents } from '../events.ts';
 import type { SiteTypeCandidate, SiteTypeRow } from '../catalog/site-types.ts';
 import type { PrincipalRef } from '../authz/access.ts';
+
+/** How {@link ArtifactFiles.write} writes. */
+export interface LinkWriteOptions {
+  /** All of the writes or none. */
+  atomic?: boolean;
+  /** Who a version made of a doc is by. */
+  by?: StoreApplyRequest['by'];
+}
 
 /** The files of an artifact by archive path (the paths `archiveKeeps` allows), with sha256 etags. */
 export interface ArtifactFiles {
@@ -22,9 +30,11 @@ export interface ArtifactFiles {
    * Paths under `doc/` and `sheet/` are refused (the server is their only writer), as are `.artifact.json`,
    * `history/` (each server keeps its own version history), `_agent/`, paths an archive leaves out and paths that climb out: the whole request fails with
    * `invalid_argument` (or `too_large` past a path's size limit) before anything is written. `atomic`: one `if_match`
-   * that does not hold refuses all of them; the answer then names the conflicts and nothing was written.
+   * that does not hold refuses all of them; the answer then names the conflicts and nothing was written. Such a request
+   * may hold files under `doc/` and `sheet/`, joined with what is here: the artifact's type server puts them in place,
+   * with a version `by` whoever made them, and may refuse them all (422 `invalid_store`, 423 `locked`, 413 `too_large`).
    */
-  write(artifactId: string, writes: LinkWrite[], author: string, options?: { atomic?: boolean }): Promise<LinkWriteResult[]>;
+  write(artifactId: string, writes: LinkWrite[], author: string, options?: LinkWriteOptions): Promise<LinkWriteResult[]>;
 }
 
 /** Which users have a Link connected (the registry behind the rooms' `LinkPresence`). */

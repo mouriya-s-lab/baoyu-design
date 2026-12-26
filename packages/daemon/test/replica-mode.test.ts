@@ -129,7 +129,7 @@ test('a copy that cannot sync keeps its mode, and says why', async () => {
   assert.equal(pc.status(id).mode, 'live');
   host.setOffline(false);
   const doc = await pc.publish('Doc', { 'a.txt': 'one' }, 'docs');
-  assert.deepEqual([pc.status(doc).mode, pc.status(doc).localRefusal], ['live', 'type']);
+  assert.deepEqual([pc.status(doc).mode, pc.status(doc).localRefusal], ['live', 'site']);
   await assert.rejects(pc.copies.setMode(doc, 'local'), refused('unsupported'));
   await assert.rejects(pc.copies.sync(doc, { answers: [{ path: 'a.txt', use: 'mine' }] }), refused('invalid_argument'));
 });
@@ -292,13 +292,13 @@ test('what cannot be brought here says why and what to do, and writes over nothi
   assert.equal(pc.store.get(known) ?? null, null);
 });
 
-test('one whose files only its site writes is brought here live', async () => {
+test('a doc of a site that takes none from a computer is brought here live', async () => {
   const pc = computer();
   const id = newId();
   host.add({ id, type: 'docs', title: 'A doc', files: { 'doc/doc.json': '{}' } });
   pc.here();
   assert.equal((await pc.copies.pull(`${host.url}/a/${id}`)).created, true);
-  assert.deepEqual([pc.status(id).mode, pc.status(id).localRefusal], ['live', 'type']);
+  assert.deepEqual([pc.status(id).mode, pc.status(id).localRefusal], ['live', 'site']);
   assert.equal(existsSync(pc.kept(id)), false);
   await until(() => host.streamCount === 1);
 });
@@ -367,23 +367,6 @@ test('more news than one answer holds, and a site whose numbers started over', a
   host.requests.length = 0;
   await pc.sync(ids[1]!);
   assert.equal(host.count('manifest'), 0);
-});
-
-test('a type that reads its files only once is told to read them again, when some came', async () => {
-  const types: NonNullable<ComputerOptions['types']> = {};
-  const pc = computer({ types });
-  const id = await pc.publish('Reread', { 'a.txt': 'one' });
-  host.edit(id, 'a.txt', 'two');
-  await pc.sync(id);
-  assert.deepEqual(pc.reopened, []);
-  // Its type was updated to one whose server keeps the files.
-  types.card = { id: 'card', scope: 'installed', store: 'doc' };
-  pc.write(id, 'a.txt', 'three');
-  await pc.sync(id);
-  assert.deepEqual(pc.reopened, []);
-  host.edit(id, 'a.txt', 'four');
-  await pc.sync(id);
-  assert.deepEqual([pc.reopened, pc.read(id, 'a.txt')], [[id], 'four']);
 });
 
 test('its name follows the files here while it is a copy, and the site while it is live', async () => {

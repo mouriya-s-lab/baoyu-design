@@ -192,14 +192,21 @@ export function answersToSend(conflicts: readonly ReplicaConflict[], answers: Lo
   return conflicts.map((conflict) => ({ path: conflict.path, use: answers[conflict.path]! }));
 }
 
+/** Whether a conflict is about a place in a doc or a workbook, not a whole file: its versions are words or cells. */
+export const isPlace = (conflict: Pick<ReplicaConflict, 'path'>): boolean => /^(?:doc|sheet)\/[^#]*#/.test(conflict.path);
+
+/** How many conflicts the dialog lists: the others are answered with the ones left. */
+export const CONFLICTS_LISTED = 50;
+
 /** What a conflict is called: its title, else its file. */
 export const conflictName = (conflict: ReplicaConflict): string => conflict.label?.trim() || conflict.path;
 
 const FIELD_WORDS: Record<string, MessageKey> = {
-  x: 'fieldPlace', y: 'fieldPlace', left: 'fieldPlace', top: 'fieldPlace', position: 'fieldPlace',
+  x: 'fieldPlace', y: 'fieldPlace', left: 'fieldPlace', top: 'fieldPlace', position: 'fieldPlace', place: 'fieldPlace',
   w: 'fieldSize', h: 'fieldSize', width: 'fieldSize', height: 'fieldSize', size: 'fieldSize',
-  title: 'fieldTitle', name: 'fieldTitle', text: 'fieldText', content: 'fieldText', order: 'fieldOrder', slides: 'fieldOrder',
-  color: 'fieldColor', fill: 'fieldColor', background: 'fieldBackground', notes: 'fieldNotes', hidden: 'fieldHidden',
+  title: 'fieldTitle', name: 'fieldTitle', text: 'fieldText', content: 'fieldText', words: 'fieldText', order: 'fieldOrder', slides: 'fieldOrder',
+  color: 'fieldColor', fill: 'fieldColor', background: 'fieldBackground', notes: 'fieldNotes', hidden: 'fieldHidden', isHidden: 'fieldHidden',
+  value: 'fieldValue', format: 'fieldFormat', merge: 'fieldMerged', columns: 'fieldColumns',
 };
 
 /** `boards.Main.dc.html.x` → the item it is about (`Main`) and the field (`x`). */
@@ -240,20 +247,34 @@ export function changedLines(text: string, base: string | null): Set<number> {
   return changed;
 }
 
+/** How many conflicts a request names. */
+const REQUESTED = 30;
+
 /**
  * What the agent is asked when the person has it join the conflicts by hand. In English, as every request the Shell
  * writes for an agent.
  */
 export function joinRequest(status: ReplicaStatus, title: string): string {
-  const files = status.conflicts.map((conflict) => {
+  const { conflicts } = status;
+  const places = conflicts.filter(isPlace).length;
+  const said = new Set<string>();
+  const lines = conflicts.slice(0, REQUESTED).map((conflict) => {
     const { base, local, site } = conflict.files;
-    const versions = [`last synced: ${base ?? 'no file'}`, `here: ${local ?? 'deleted'}`, `on the site: ${site ?? 'deleted'}`];
-    return `- ${conflict.path}${conflict.label ? ` (${JSON.stringify(conflict.label)})` : ''}: ${versions.join('; ')}`;
+    const versions = [`last synced: ${base ?? 'no file'}`, `here: ${local ?? 'deleted'}`, `on the site: ${site ?? 'deleted'}`].join('; ');
+    // The places of one doc or workbook share its versions: said with the first.
+    const again = said.has(versions);
+    said.add(versions);
+    return `- ${conflict.path}${conflict.label ? ` (${JSON.stringify(conflict.label)})` : ''}${again ? '' : `: ${versions}`}`;
   });
+  if (conflicts.length > REQUESTED) lines.push(`- and ${conflicts.length - REQUESTED} more`);
+  const one = conflicts.length === 1;
+  const what = places ? 'place' : 'file';
   return [
-    `"${title}" changed both here and on ${status.siteName} since the last sync, and ${files.length === 1 ? 'this file' : `these ${files.length} files`} cannot be joined automatically:`,
-    ...files,
-    'The paths are in the artifact folder. Read the versions, then write the joined one to the file itself, keeping what each side meant to change. Ask me where they contradict each other.',
-    `Then sync with Artifact {action: "sync"} and answers that use "mine" for ${files.length === 1 ? 'that path' : 'those paths'}: the joined file is mine now. Tell me what you kept from each side.`,
+    `"${title}" changed both here and on ${status.siteName} since the last sync, and ${one ? `this ${what}` : `these ${conflicts.length} ${what}s`} cannot be joined automatically:`,
+    ...lines,
+    places
+      ? 'The paths are in the artifact folder; what stands after "#" is a place in that doc or workbook. Artifact {action: "sync"} lists every one with what each side has there. Make the joined words or cells with the type\'s own actions, never in the files of a doc or a workbook, and write any other joined file to its path, keeping what each side meant to change. Ask me where they contradict each other.'
+      : 'The paths are in the artifact folder. Read the versions, then write the joined one to the file itself, keeping what each side meant to change. Ask me where they contradict each other.',
+    `Then sync with Artifact {action: "sync"} and answers that use "mine" for ${one ? 'that path' : 'those paths'}: the joined ${places ? 'one' : 'file'} is mine now. Tell me what you kept from each side.`,
   ].join('\n');
 }

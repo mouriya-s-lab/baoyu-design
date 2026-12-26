@@ -313,8 +313,9 @@ An artifact shared live is on its site for everyone. On your own computer you ch
   see theirs. Choose it while you edit together. When you turn it on from a local copy, it is a local copy again by
   itself about half an hour after you close it.
 
-**Which ones.** Docs and Sheets are only live: they keep their contents on the site. An artifact you shared live before
-local copies existed stays live until you change it: use **Work on a local copy** in its menu on the
+**Which ones.** Every type. Docs and Sheets need a site that takes their copies: on one that has to be updated first they
+are only live, and the card says so. When the site is updated later nothing changes by itself. An artifact that is live
+from before stays live until you change it: use **Work on a local copy** in its menu on the
 [library page](library.md#local-copies).
 
 **Where you see it.** The bar over a local copy says where it stands:
@@ -345,8 +346,9 @@ From the command line, `open-artifacts sync` syncs every local copy, `open-artif
 
 #### When both sides changed the same thing
 
-A sync joins changes to different slides, boards, files or settings by itself. When both sides changed the same one, it
-is a conflict: nothing of the artifact is sent until you say what to keep. You can go on working meanwhile, and your
+A sync joins changes to different slides, boards, files or settings by itself, and in a doc or a sheet the words and cells
+of both sides, also when two people wrote in the same paragraph. When both sides changed the same thing, for example the
+same cell, or one side deleted a paragraph the other wrote in, it is a conflict: nothing of the artifact is sent until you say what to keep. You can go on working meanwhile, and your
 other artifacts still sync.
 
 **Settle conflicts** (the button in the bar, or in the Share panel) lists each one by its name, with what happened on
@@ -357,8 +359,9 @@ with the changed lines marked. For each one, choose:
 - **Use the site's**: your version here is replaced. When it was deleted there, it is deleted here too.
 - **Keep both**: the two stay side by side, for example as two slides. It is offered where that is possible.
 
-Nothing is chosen for you. The buttons at the top answer all that are left at once. **Sync with these answers** then
-sends everything in one sync.
+Nothing is chosen for you. The buttons at the top answer all that are left at once. Many cells of a sheet are listed as
+the ranges they fill, and of more than 50 conflicts only the first are listed. **Sync with these answers** then sends
+everything in one sync.
 
 **Ask** your agent **to join them** instead when you want parts of both: the agent reads the versions, joins them in the
 file, and syncs.

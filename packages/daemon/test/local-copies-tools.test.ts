@@ -10,7 +10,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
-import { artifactUrl, type DaemonState, type ToolCallResult } from '@openartifactsai/protocol';
+import { artifactUrl, type DaemonState, type ReplicaConflict, type ToolCallResult } from '@openartifactsai/protocol';
 import { api, readDaemon } from '../src/client.ts';
 import { startDaemon, type Daemon } from '../src/daemon.ts';
 import { conflictAnswersOf, syncText } from '../src/replica-text.ts';
@@ -99,7 +99,7 @@ test('sync lists each conflict with its versions and the answers it takes, and s
     result.next,
     'For each conflict read its files (paths under root): base is the version both sides last had, local the one here, site the one there; null means that side has no such file. ' +
       'When both changes fit together, write the joined file at the conflict\'s path and answer it with "mine". When choosing would drop what a person wrote, ask the person which to keep. ' +
-      `Then call Artifact {action: "sync", url: "${artifactUrl(id)}", answers: [{path, use}]} with an answer for every conflict; nothing is sent before. The artifact can be edited meanwhile.`,
+      `Then call Artifact {action: "sync", url: "${artifactUrl(id)}", answers: [{path, use}]} with an answer for every conflict; nothing is sent before. The path "all" answers every one that is left. The artifact can be edited meanwhile.`,
   );
   assert.match(String((result.cloud as { note: string }).note), /Its sync waits for an answer to 3 conflicts: Artifact \{action: "sync", url\} lists them\./);
 
@@ -112,6 +112,23 @@ test('sync lists each conflict with its versions and the answers it takes, and s
   const settled = await sync(id, { answers });
   assert.equal(settled.summary, 'Sent 1 file to Work.');
   assert.deepEqual(replicas.syncs.at(-1), { id, reason: 'asked', answers });
+});
+
+test('sync says what each side has in a place of a doc or a workbook, lists the first of many, and how to answer the rest', async () => {
+  const id = publishedCopy(daemon.store, 'Budget', { type: 'card' });
+  const conflicts = Array.from({ length: 60 }, (_, k): ReplicaConflict => ({ path: `doc/tabs/t1.json#b${k}`, kind: k ? 'changed' : 'deleted-here', label: `Line ${k}`, offers: ['mine', 'site'], files: { base: null, local: '_agent/conflicts/doc/tabs/t1.json/local', site: '_agent/conflicts/doc/tabs/t1.json/site' } }));
+  replicas.next.set(id, { then: { state: 'conflict', changes: 1, conflicts } });
+  replicas.words.set('doc/tabs/t1.json#b0 local', '').set('doc/tabs/t1.json#b0 site', 'word '.repeat(200)).set('doc/tabs/t1.json#b1 local', null).set('doc/tabs/t1.json#b1 site', 'Hire four.');
+  const result = await sync(id);
+  assert.match(String(result.summary), /^Nothing was sent to Work: 60 places changed on both sides/);
+  const listed = result.conflicts as { path: string; here?: string | null; there?: string | null }[];
+  assert.deepEqual([listed.length, result.more_conflicts], [40, 20]);
+  assert.deepEqual([listed[0]!.here, listed[0]!.there?.length, listed[1]!.here, listed[1]!.there], ['', 400, null, 'Hire four.']);
+  assert.match(String(result.next), /A path with "#" is one place in a doc or a workbook[^]*with the type's own actions[^]*The path "all" answers every one that is left, and the path of a file every one in it\./);
+  assert.ok(JSON.stringify(result).length < 20_000);
+  replicas.next.set(id, { sent: ['doc/doc.json'], then: {} });
+  assert.match(String((await sync(id, { answers: [{ path: 'all', use: 'site' }] })).summary), /^Sent 1 file/);
+  assert.deepEqual(replicas.syncs.at(-1)!.answers, [{ path: 'all', use: 'site' }]);
 });
 
 test('sync refuses what it cannot do, with what to do instead', async () => {
@@ -175,10 +192,10 @@ test('sync {mode} turns the artifact live or local, answers first, and keeps the
   assert.match(String(both.summary), /^Sent 1 file to Work\. It is edited on Work now:/);
   assert.equal(replicas.modes.length, 1);
 
-  // Docs keep their contents on the site.
-  replicas.refuses = 'type';
+  // A site that takes no Docs from a computer.
+  replicas.refuses = 'site';
   const doc = publishedCopy(daemon.store, 'A doc', { type: 'card', mode: 'live' });
-  assert.deepEqual((await sync(doc, { mode: 'local' })).error, { code: 'unsupported', message: 'Docs are edited on the site.' });
+  assert.deepEqual((await sync(doc, { mode: 'local' })).error, { code: 'unsupported', message: 'The site is too old for a copy here.' });
 });
 
 // ---- the other results ---------------------------------------------------------------------------------------------

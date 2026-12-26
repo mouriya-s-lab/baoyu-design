@@ -715,8 +715,10 @@ when its controller is released, another replaces it or the page reloads.
   redirect of `/a/<id>`, forwarded tool calls, comments, titles, data refresh, history), while sharing uses the remote in
   both modes and the address for other people is always the site's.
   - *Service* (`packages/daemon/src/replica/`, `Replicas` in `types.ts`): keeps the copy, decides when it syncs and
-    syncs it. Everything else only calls it. `refusal` says why an artifact cannot be local: `type` (a doc or a sheet,
-    whose contents the site's server writes) or `site`.
+    syncs it. Everything else only calls it. `refusal` says why an artifact cannot be local: `site`, for a type whose files
+    only its type server writes (`store: "doc"` or `"workbook"`: Docs, Sheets) on a site whose last `hello` did not say
+    `features.stores` (kept with the remote, so that it is known offline). When the site says it later, nothing turns
+    local by itself; when it stops saying it, the copies stay and their status says why they wait.
   - *A sync*: hash the folder; ask the site once for all its copies (`link.changes?since=&after=`); with nothing new on
     either side, stop there; else `link.manifest`, download what differs, and join three ways, base, local and site
     (`replica/merge/`, pure, by the type's own format). Then one atomic `link.files` with `if_match`, and only after it
@@ -724,12 +726,30 @@ when its controller is released, another replaces it or the page reloads.
     changes: `remote.change` is the last one the copy has, `remote.seen` the last one the site told of, and `seen >
     change` means something is waiting there. Events (comments, requests to the agent) have one cursor per computer, so
     each computer with a copy gets them.
+  - *Docs and Sheets* (`replica/stores.ts`): the daemon has neither the Docs model nor the Sheets engine and never writes
+    `doc/` or `sheet/`. It asks the artifact's own type server through two reserved actions (`STORE_ACTIONS`, protocol
+    `store-sync.ts`). `open-artifacts.store.merge` joins the three versions and touches no file: a doc by the ids of its
+    blocks and characters (`type-server/src/docs/merge.ts`), a workbook by its log of edits, from where the two logs part
+    (`sheets/merge.ts`). `open-artifacts.store.apply` with `home: true` puts files in the folder as the store's one
+    writer, only while each file has the hash the sync began with, and tells the open pages, so that nobody's next
+    keystroke is refused; `refused` means that the folder moved on, and the sync starts over. It is the first write home,
+    before the other files: a stop after it finds the store as the site has it (`state.coming`). A call may take 5
+    minutes, and bodies of these two up to 256 MiB. In the request to the site, store files go with the others in the one
+    atomic `link.files`; there too the type server applies them. What the site cannot take (422 `invalid_store`, 423
+    `locked`, 413 `too_large`) becomes the copy's error and waits for the longest retry or a change here. Files of one
+    copy alone (`ownStorePath`: locks, command line sessions, a doc's versions) are never compared, sent or fetched. In
+    `live` mode nothing of this runs: calls are forwarded to the site.
   - *Replica folder*: `<OPEN_ARTIFACTS_HOME>/replicas/<id>/` (700, files 600) keeps the contents both sides last agreed on
     (`base/<sha256>`) and the open conflicts and their answers (`state.json`). Unpublishing or deleting removes it.
   - *Conflicts*: nothing is sent and no working file is touched. The three versions are written to
-    `_agent/conflicts/<path>/{base,local,site}`, the owner's session is told once, and the answers come back through
+    `_agent/conflicts/<path>/{base,local,site}`, the owner's session is told once (and no more once they are settled), and the answers come back through
     `Artifact {action: "sync", answers}`, `open-artifacts sync --mine | --site | --both` or the page. The words for all of
-    them are in `replica-text.ts`.
+    them are in `replica-text.ts`. A conflict inside a store has a `#` in its path
+    (`doc/tabs/<tab>.json#<block>`, `sheet/edits.jsonl#<sheet>/<row>/<column>`): the whole file's versions are written
+    once, `replica/parts.ts` reads from them what each side has in that place (`artifacts.sync.version`), and an answer
+    holds as long as that place is as it was, whatever else changes in the file. More than 12 cells of a sheet are
+    shown as the ranges they fill (`conflicts.ts`); an answer may name a place, a range, a file or `all`, and the most
+    exact one counts.
   - *When* (`sharing.sync`, `sharing.syncEvery`): `replica-triggers.ts` tells the service that the person or a session came
     to an artifact (`opened`), that a turn that worked on it ended (`turnEnded`) and that its last page closed (`pages`,
     from the event streams and sockets that pass through the daemon's port, or the type server's presence reads). The

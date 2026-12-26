@@ -340,9 +340,10 @@ Users actively edit artifacts in the live browser page between turns. Always gua
 
 ### A published artifact and its local copy (`sync`)
 
-An artifact published to a site keeps a whole copy on this computer, except docs and sheets
+An artifact published to a site keeps a whole copy on this computer
 ([how it works for the person](connecting-agents.md#the-copy-on-your-computer)). Its results have `cloud`. Work on it as on
-any other artifact: files, `ArtifactData`, comments, snapshots and exports are the copy's, and need no connection.
+any other artifact: files, actions, `ArtifactData`, comments, snapshots and exports are the copy's, and need no
+connection. On a site that needs an update, docs and sheets have no copy and are edited there: your calls are the same.
 
 - `view_url` opens the copy on this computer. To give someone a link, use `cloud.view_url`, the address on the site.
 - It syncs by itself after your turn. Do not sync after each write. Call `Artifact {action: "sync", url}` when the person
@@ -360,8 +361,13 @@ any other artifact: files, `ArtifactData`, comments, snapshots and exports are t
   ```
 
   `mine` takes the file as it is in the folder now, `site` the site's, and `both` (when offered) keeps both as two items.
-  Ask the person first when a choice would drop what someone wrote. Until then the results of your writes say in `notes`
-  that the sync waits; you can go on editing.
+  The path `all` answers every one that is left.
+- A conflict in a doc or a sheet is one place, with a `#` in its `path`: `doc/tabs/<tab>.json#<block>`, or a cell or a
+  range of `sheet/edits.jsonl`. `here` and `there` say what each side has in it (`""`: nothing, `null`: no words). To join
+  it, make the joined words or cells with the type's own actions, never in the files, and answer `mine`. The path of the
+  file answers every place in it. A result lists the first 40; `more_conflicts` says how many there are besides.
+- Ask the person first when a choice would drop what someone wrote. Until there is an answer the results of your writes
+  say in `notes` that the sync waits; you can go on editing.
 - `mode: "live"` makes the artifact edited on the site from now on, `mode: "local"` makes it a copy here again. Pass either
   only when the person asks. While it is live, `view_url` is the site's address, and what you write is there within
   seconds.

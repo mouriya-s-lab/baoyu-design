@@ -20,7 +20,9 @@
  * With {@link FakeHost.sync} (on unless a test turns it off, to be an older site) it counts its changes for computers that
  * sync from time to time: `link.changes`, atomic pushes, `skip`. Each sign-in is a computer of its own, whose tokens it
  * keeps through a refresh; an acknowledged event is gone for all of them, one a computer skipped for that one alone.
- * {@link FakeHost.requests} has every request in order, {@link FakeHost.count} how many of a route.
+ * {@link FakeHost.requests} has every request in order, {@link FakeHost.count} how many of a route. With
+ * {@link FakeHost.stores} on it takes `doc/` and `sheet/` in an atomic push too, and its own Docs and Sheets server
+ * writes them (`open-artifacts.store.apply`), as a person's changes there do ({@link FakeHost.onSite}).
  *
  * What it says for the account is steered with {@link FakeHost.capabilities} (`hello.capabilities`: a plan without
  * live artifacts refuses `import` with 403 `upgrade_required`), {@link FakeHost.guests} (`false`: links only for people
@@ -30,20 +32,28 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
+import { dirname, join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { acceptWebSocket, type WebSocketConnection } from '@openartifactsai/server-sdk/ws';
 import { zipBytes } from '@openartifactsai/server-sdk/zip';
 import type { LinkAgentState, CloudMember, GeneralAccess, LinkArtifact, LinkChanges, LinkEvent, LinkFile, LinkFilesRequest, LinkFilesResult, LinkWrite, LinkWriteResult, ShareGuest, ShareRole, ShareView } from '@openartifactsai/protocol';
+import { ownStorePath, serverWrittenPath, STORE_ACTIONS } from '@openartifactsai/protocol';
+import { runStoreAction } from '../../type-server/src/store-sync.ts';
 import { parseTitleFrom, TITLE_FROM, valueAtPointer } from '../../type-server/src/title.ts';
 import { readZip } from '../../type-server/src/unzip.ts';
 import type { TypeName } from '../../type-server/src/types.ts';
+import { tempDir } from './helpers.ts';
 
 const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
 
 /** Paths a `files` push may not write (as `linkWriteRefusal` on the real host). */
 const REFUSED = /^(doc|sheet|history|_agent)(\/|$)|^\.artifact\.json$/;
+
+/** What the site's own server keeps an artifact of these types in. */
+const STORES: Record<string, 'doc' | 'workbook' | undefined> = { docs: 'doc', sheets: 'workbook' };
 
 /** The title an artifact's files hold (the file its type's `titleFrom` names), when the type has one. */
 function titleOf(artifact: FakeArtifact): string | undefined {
@@ -234,6 +244,10 @@ export class FakeHost {
    * writes, change numbers and `skip` answer. `false`: an older site, which knows none of them.
    */
   sync = true;
+  /** Takes Docs and Sheets edited on a computer: `hello` says `features.stores`. */
+  stores = false;
+  /** What the next pushes are refused with, nothing written. */
+  refuseFiles: { status: number; code: string; message: string } | null = null;
   /** The number of the last change here, and what a cursor starts with (another one: the site was restored). */
   changeNumber = 0;
   epoch = 'a';
@@ -429,6 +443,36 @@ export class FakeHost {
     return this.emit({ type: 'files', artifact: id, author, paths: [path] });
   }
 
+  /** Runs `change` over a folder with the artifact's files, as its server there does, and keeps what is in it then. */
+  async inFolder<T>(id: string, change: (root: string) => T | Promise<T>): Promise<{ result: T; paths: string[] }> {
+    const { files } = this.artifacts.get(id)!;
+    const root = tempDir('oa-fake-host-');
+    for (const [path, bytes] of files) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), bytes);
+    }
+    const result = await change(root);
+    const now = new Map(
+      readdirSync(root, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => join(entry.parentPath, entry.name))
+        .map((file) => [file.slice(root.length + 1).replaceAll('\\', '/'), readFileSync(file)] as const),
+    );
+    rmSync(root, { recursive: true, force: true });
+    const paths = [...new Set([...files.keys(), ...now.keys()])].filter((path) => !files.get(path)?.equals(now.get(path) ?? Buffer.alloc(0)) || !now.has(path));
+    files.clear();
+    for (const [path, bytes] of now) files.set(path, bytes);
+    return { result, paths };
+  }
+
+  /** A person changes a doc or a workbook on the site, through what writes it there. */
+  async onSite<T>(id: string, change: (root: string) => T | Promise<T>, author = 'user:u_kim'): Promise<T> {
+    const { result, paths } = await this.inFolder(id, change);
+    this.touched(this.artifacts.get(id)!);
+    this.emit({ type: 'files', artifact: id, author, paths });
+    return result;
+  }
+
   /** A file's text on the host, `null` when there is none. */
   text(id: string, path: string): string | null {
     return this.artifacts.get(id)?.files.get(path)?.toString('utf8') ?? null;
@@ -569,7 +613,7 @@ export class FakeHost {
 
   /** `hello.features`. */
   private features(): Record<string, 1> {
-    const on = { agents: this.agents, eventSocket: this.eventSocket, pages: this.pages, requests: this.follows, share: this.share, folders: this.share && this.folders, sync: this.sync };
+    const on = { agents: this.agents, eventSocket: this.eventSocket, pages: this.pages, requests: this.follows, share: this.share, folders: this.share && this.folders, sync: this.sync, stores: this.sync && this.stores };
     return Object.fromEntries(Object.entries(on).flatMap(([name, has]) => (has ? [[name, 1 as const]] : [])));
   }
 
@@ -899,10 +943,12 @@ export class FakeHost {
         const ask = body() as unknown as LinkFilesRequest;
         const artifact = this.artifacts.get(String(ask.id));
         if (!artifact) return fail(404, 'not_found', 'No such artifact.');
+        if (this.refuseFiles) return fail(this.refuseFiles.status, this.refuseFiles.code, this.refuseFiles.message);
         const etagNow = (path: string): string | null => (artifact.files.has(path) ? sha256(artifact.files.get(path)!) : null);
         const results: LinkWriteResult[] = [];
         // Checked as a whole first: one refused path fails the push, and nothing is written.
-        const refused = (ask.writes ?? []).find((write) => REFUSED.test(write.path));
+        const store = this.sync && this.stores && ask.atomic ? STORES[artifact.type] : undefined;
+        const refused = (ask.writes ?? []).find(({ path }) => (store && serverWrittenPath(path) ? ownStorePath(path) : REFUSED.test(path)));
         if (refused) {
           this.writes.push(...(ask.writes ?? []));
           return fail(400, 'invalid_argument', `${refused.path}: a sync never writes it.`);
@@ -921,8 +967,24 @@ export class FakeHost {
           res.destroy();
           return;
         }
+        const inStore = store ? ask.writes.filter(({ path }) => serverWrittenPath(path)) : [];
+        if (store && inStore.length) {
+          const files = inStore.map(({ path, content }) => ({ path, if_match: etagNow(path), content }));
+          const by = { id: 'owner', name: 'Ada', agent: true as const };
+          try {
+            await this.inFolder(artifact.id, (root) => runStoreAction(STORE_ACTIONS.apply, { store, root, hosted: true }, { files, by }));
+          } catch (error) {
+            const { status, code, message } = error as { status?: number; code?: string; message: string };
+            return fail(status ?? 500, code ?? 'server_failed', message);
+          }
+        }
         const from = artifact.change ?? 0;
         for (const write of ask.writes ?? []) {
+          if (inStore.includes(write)) {
+            this.writes.push(write);
+            results.push({ path: write.path, etag: etagNow(write.path) });
+            continue;
+          }
           this.writes.push(write);
           const have = artifact.files.get(write.path);
           const etag = have ? sha256(have) : null;

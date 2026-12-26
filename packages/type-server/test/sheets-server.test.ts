@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { STORE_ACTIONS } from '@openartifactsai/protocol';
 import { isObject, type JsonObject } from '@openartifactsai/sheets-core';
 import { createTypeServer, type TypeServer } from '../src/index.ts';
 
@@ -185,6 +187,41 @@ describe('Sheets on the type server', () => {
         return JSON.parse(error.stderr) as JsonObject;
       },
     );
+  });
+
+  it('joins two copies of a workbook, and puts the result in the open one', async () => {
+    const read = async (name: string): Promise<string> => (await readFile(join(root, 'sheet', name))).toString('base64');
+    const [log, meta] = [await read('edits.jsonl'), await read('sheet.json')];
+    const text = (content: string): string => Buffer.from(content, 'base64').toString('utf8');
+    const encode = (content: string): string => Buffer.from(content).toString('base64');
+    const last = JSON.parse(text(log).trimEnd().split('\n').at(-1)!) as JsonObject;
+    const [set] = JSON.parse(text(log).split('\n')[2]!).ops as JsonObject[];
+    const mine = { ...last, revision: 5, base: 4, at: new Date().toISOString(), ops: [{ ...set!, cells: [{ ...(set!.cells as JsonObject[])[0]!, input: { kind: 'number', value: 1400 } }] }] };
+    const base = { 'sheet/edits.jsonl': log, 'sheet/sheet.json': meta };
+    const copy = { 'sheet/edits.jsonl': encode(`${text(log)}${JSON.stringify(mine)}\n`), 'sheet/sheet.json': encode(text(meta).replace('"Budget"', '"Budget 2027"')) };
+    const joined = await action(STORE_ACTIONS.merge, { base, mine: copy, site: base });
+    assert.deepEqual(joined, { status: 200, body: { files: copy, merged: [], conflicts: [] } });
+
+    const stream = streamOf(new URL('_api/events?client=p3', page));
+    try {
+      await stream.next((f) => f.name === 'sheet' && f.data.phase === 'snapshot');
+      const files = Object.entries(copy).map(([path, content]) => ({ path, if_match: createHash('sha256').update(text(base[path as keyof typeof base])).digest('hex'), content }));
+      const applied = await action(STORE_ACTIONS.apply, { files, by: { id: 'owner', name: 'Ada' } });
+      assert.deepEqual([applied.status, applied.body.applied], [200, true]);
+      await stream.next((f) => f.name === 'sheet' && f.data.phase === 'edit' && f.data.revision === 5);
+    } finally {
+      stream.close();
+    }
+    assert.match(JSON.stringify((await action('read', { payload: { kind: 'readCells', sheet: 'Sheet1', range: 'B3' } })).body), /1700/);
+    const session = await (await fetch(new URL('_api/session', page))).json() as { artifact: JsonObject };
+    assert.equal(session.artifact.title, 'Budget 2027');
+  });
+
+  it('joins copies whose three versions are more than another action may bring', async () => {
+    const file = Buffer.alloc(17 * 1024 * 1024, 'x').toString('base64');
+    const copy = { 'sheet/edits.jsonl': (await readFile(join(root, 'sheet', 'edits.jsonl'))).toString('base64'), 'sheet/imports/large.csv': file };
+    const joined = await action(STORE_ACTIONS.merge, { base: copy, mine: copy, site: copy });
+    assert.deepEqual([joined.status, (joined.body.files as Record<string, string>)['sheet/imports/large.csv'] === file], [200, true]);
   });
 
   it('runs the commands on a folder no server holds', async () => {
