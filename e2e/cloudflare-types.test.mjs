@@ -165,7 +165,7 @@ describe('cloudflare: a person\'s own type on the product Worker under wrangler 
     const linkToken = Object.values(remotes)[0]?.accessToken;
     assert.ok(linkToken, 'the daemon keeps no Link token');
     const hello = await (await fetch(`${app}/api/open-artifacts.link.hello`, { headers: { authorization: `Bearer ${linkToken}` } })).json();
-    assert.deepEqual(hello.features, { requests: 1, pages: 1, types: 1, share: 1, folders: 1, eventSocket: 1 }, JSON.stringify(hello));
+    assert.deepEqual(hello.features, { requests: 1, agents: 1, pages: 1, types: 1, share: 1, folders: 1, eventSocket: 1 }, JSON.stringify(hello));
     assert.equal(hello.typesPublish, 'admins', JSON.stringify(hello));
 
     // 3. The owner's own type, and an artifact of it the agent makes; not on the site yet: refused.

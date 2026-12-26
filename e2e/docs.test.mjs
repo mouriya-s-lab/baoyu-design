@@ -1021,7 +1021,8 @@ describePart(1, TYPE, { skip: skip() }, () => {
     let page;
     try {
       page = await browser.load(url + '#' + tab, { ready: textIn('dry week'), ignore: [/\/favicon\.ico$/] });
-      await clickInEditor(page, "document.querySelector('.doc-text p')");
+      // In the heading: where the paragraph's middle falls depends on the fonts, and a press on the chip opens its menu.
+      await clickInEditor(page, "document.querySelector('.doc-text h1')");
       await page.press('h', { ...mod, shift: true });
       assert.ok(await page.waitFor(bar));
       await search('pruning');
@@ -4282,8 +4283,9 @@ describe(`${TYPE} in Chrome: wide tables and folded sections (part ${PART} of 3)
         ctx.drawImage(image, 0, 0);
         const { data: rgba } = ctx.getImageData(0, 0, image.width, image.height);
         const inked = [];
+        // Not the columns beside the heading: its first letter may reach a pixel or two into them, as a serif does.
         for (let y = 0; y < image.height; y++)
-          for (let x = 0; x < image.width; x++) {
+          for (let x = 0; x < image.width - 3; x++) {
             const i = (y * image.width + x) * 4;
             if (rgba[i] + rgba[i + 1] + rgba[i + 2] < 600) { inked.push(y); break; }
           }

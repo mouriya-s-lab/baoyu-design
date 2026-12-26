@@ -11472,7 +11472,12 @@ if (PART.index === 1) describe('design played full screen', { skip: skipFor('des
       await clickOn(page, item('Play full screen'), 'Play full screen');
       assert.ok(await page.waitFor(`document.fullscreenElement === document.documentElement && ${onlyScreen('Start')} && ${alone}`, 5000), 'it plays full screen');
       assert.ok(await page.waitFor(`document.activeElement === ${frame('Start')}`, 5000), 'the artboard has the keyboard, not the closed menu');
-      await page.press('Escape');
+      // Chrome drops a key sent to a frame it has not painted yet, and leaving full screen on Escape is the browser's own
+      // doing: a key that was dropped leaves nothing to wait for. So it is pressed again, only while still in full screen.
+      // Asked of the top page alone, as a frame's document is never full screen itself.
+      let presses = 0;
+      do await page.press('Escape');
+      while (++presses < 5 && !(await page.waitFor('window === top && !document.fullscreenElement', 1000)));
       assert.ok(await page.waitFor(`!document.fullscreenElement && ${shown(titleAction('Start.dc.html', 'expand'))}`, 5000), 'Escape goes back to the canvas');
       assert.deepEqual(await menuOf('Plain'), ['Open full window'], 'a still artboard does not play');
       await clickOn(page, item('Open full window'), 'Open full window');
