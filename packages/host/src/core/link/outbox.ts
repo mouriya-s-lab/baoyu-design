@@ -11,7 +11,11 @@
  *   is not sent ({@link outboxRowStale}).
  * - `files` and `artifact` rows are written here, by {@link startLinkFeed}: a person's edit through a page
  *   (`artifact-touched`) and a rename, trash or restore (`artifact-changed`) of an artifact whose owner has a Link
- *   token. Changes the Link made itself (author `agent`) are not sent back to it.
+ *   token. A change a linked computer sent that says which one it is (`from`) is news for the owner's other computers,
+ *   and written only when there are any; one that does not (an older version's, author `agent`) is not sent on.
+ *
+ * What one computer acts on (`wake`, `data-refresh`, `agent-session`) is done for all once one acknowledged it. `files`
+ * and `artifact` are news for each computer (`Catalog.ackOutbox`).
  *
  * {@link linkEventOf} turns a row into the {@link LinkEvent} the `link.events` stream sends.
  */
@@ -216,6 +220,9 @@ export async function queueDataRefresh(catalog: Catalog, artifactId: string, ask
   return artifact.ownerUser;
 }
 
+/** The author of what a person did on a computer of theirs, sent over Link: they own the artifact. */
+export const LINK_PERSON = 'owner';
+
 /** Whether a user has an unrevoked Link token (only then are their artifacts' changes queued for a Link). */
 async function isLinked(catalog: Catalog, userId: string): Promise<boolean> {
   return (await catalog.listAgentTokens(userId)).some((token) => token.revokedAt === null && token.scopes.includes(LINK_SCOPE));
@@ -232,19 +239,19 @@ export function startLinkFeed(input: { catalog: Catalog; events: HostEvents; log
   const enqueue = (work: () => Promise<void>): void => {
     queue = queue.then(work).catch((error: unknown) => log(`link outbox: ${error instanceof Error ? error.message : String(error)}`));
   };
-  const append = async (artifactId: string, kind: 'files' | 'artifact', payload: (artifact: { title: string; trashedAt: string | null }) => unknown): Promise<void> => {
+  const append = async (artifactId: string, kind: 'files' | 'artifact', from: string | undefined, payload: (artifact: { title: string; trashedAt: string | null }) => unknown): Promise<void> => {
     const artifact = await catalog.getArtifact(artifactId);
-    if (!artifact || !(await isLinked(catalog, artifact.ownerUser))) return;
-    await catalog.appendOutbox({ artifactId, toUser: artifact.ownerUser, kind, payload: payload(artifact) });
+    if (!artifact || !(await (from === undefined ? isLinked(catalog, artifact.ownerUser) : catalog.hasOtherComputer(artifact.ownerUser, from, LINK_SCOPE)))) return;
+    await catalog.appendOutbox({ artifactId, toUser: artifact.ownerUser, kind, payload: payload(artifact), ...(from === undefined ? {} : { from }) });
     events.emit('outbox', { userId: artifact.ownerUser });
   };
-  const offTouched = events.on('artifact-touched', ({ id, author, paths, title }) => {
-    if (author === LINK_AUTHOR || paths.length === 0) return;
-    enqueue(() => append(id, 'files', () => ({ author, paths, ...(title ? { title } : {}) })));
+  const offTouched = events.on('artifact-touched', ({ id, author, paths, title, from }) => {
+    if ((author === LINK_AUTHOR && from === undefined) || paths.length === 0) return;
+    enqueue(() => append(id, 'files', from, () => ({ author, paths, ...(title ? { title } : {}) })));
   });
-  const offChanged = events.on('artifact-changed', ({ id, author, capabilities }) => {
-    if (author === LINK_AUTHOR) return;
-    enqueue(() => append(id, 'artifact', (artifact) => (artifact.trashedAt !== null ? { removed: true } : { title: artifact.title, ...(capabilities ? { capabilities } : {}) })));
+  const offChanged = events.on('artifact-changed', ({ id, author, capabilities, from }) => {
+    if (author === LINK_AUTHOR && from === undefined) return;
+    enqueue(() => append(id, 'artifact', from, (artifact) => (artifact.trashedAt !== null ? { removed: true } : { title: artifact.title, ...(capabilities ? { capabilities } : {}) })));
   });
   return () => {
     offTouched();

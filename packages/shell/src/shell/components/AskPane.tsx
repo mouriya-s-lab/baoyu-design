@@ -25,7 +25,7 @@ import { MAX_ASK_BYTES, utf8Bytes } from '@openartifactsai/protocol';
 import { Button, IconButton, isComposingKey, typeLineBreakOnAltEnter } from '@openartifactsai/ui';
 import { OwnerBadge } from '../../components/OwnerBadge.tsx';
 import { ago, copyText } from '../../lib/format.ts';
-import { cloudAskLine, cloudGoOn } from '../../lib/cloud.ts';
+import { cloudAskLine, cloudGoOn, syncsLater } from '../../lib/cloud.ts';
 import { t, type MessageKey } from '../../lib/i18n.ts';
 import { ask, openOnComputer, showAsk, type SentImages } from '../actions.ts';
 import { askImagesHold, pasteHasWords } from '../ask-images.ts';
@@ -143,9 +143,10 @@ function useStateLines(agent: string, handsOver: boolean): { state: string; note
   const status = useOwnerState();
   const cloudAgent = useCloudAgent();
   const role = useRole();
+  const ownerName = useShell((state) => (state.boot?.cloud ? state.boot.userName : ''));
   const empty = useShell((state) => !!state.boot?.empty);
   if (cloudAgent && status !== 'working') {
-    const said = cloudAskLine(cloudAgent, role === 'owner');
+    const said = cloudAskLine(cloudAgent, role === 'owner', ownerName);
     return { state: t(said.key, said.vars), note: '' };
   }
   if (cloudAgent) return { state: t('working', { agent: cloudAgent.name }), note: '' };
@@ -259,7 +260,7 @@ function OpenAskPane({ text, setText, draft, images, clearSent }: {
   const handedTo = useHandedTo();
   const startedHere = useStartedHere();
   // A cloud host's agent: its own words for the dot, and "waiting for the agent" (there is no session to wait for).
-  const badgeLabel = cloudAgent && ownerStatus !== 'working' ? t(cloudAgent.state === 'online' ? 'statusConnected' : cloudAgent.state === 'none' ? 'statusNoAgent' : 'statusOffline') : handedTo || startedHere ? t('statusWaiting') : undefined;
+  const badgeLabel = syncsLater(cloudAgent) && ownerStatus !== 'working' ? t('statusSynced', { when: ago(cloudAgent.syncedAt) }) : cloudAgent && ownerStatus !== 'working' ? t(cloudAgent.state === 'online' ? 'statusConnected' : cloudAgent.state === 'none' ? 'statusNoAgent' : 'statusOffline') : handedTo || startedHere ? t('statusWaiting') : undefined;
   const statusId = useId();
   const input = useRef<HTMLTextAreaElement>(null);
   /** The picker's Hand over, for the Enter key in the box. */

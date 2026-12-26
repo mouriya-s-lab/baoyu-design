@@ -56,10 +56,11 @@ describe('cloudflare: the site hub hibernates with people connected', { skip: sk
     const minted = await (await as('/api/open-artifacts.admin.link-tokens', { method: 'POST', body: JSON.stringify({ user: 'hu@example.com', label: 'laptop' }) })).json();
     assert.ok(minted.token, JSON.stringify(minted));
     s.agent = await daemon({ OPEN_ARTIFACTS_REMOTE: s.app, OPEN_ARTIFACTS_REMOTE_TOKEN: minted.token, OPEN_ARTIFACTS_PUBLISH: 'auto' });
-    assert.ok(await until(async () => (await hub()).links >= 1, 30000, 500), `the daemon did not link\n${s.agent.log().slice(-1500)}`);
     const made = await s.agent.tool('Artifact', { action: 'publish', type_url: 'open-artifacts://type/whiteboard', title: 'Board' });
     s.board = /art_[0-9a-z]+/.exec(made.url)[0];
     assert.ok(await until(() => d1(s.state, 'SELECT id FROM artifacts').length === 1, 60000, 1000), `the board was not published\n${s.agent.log().slice(-1500)}`);
+    // Its first live artifact: the computer connects.
+    assert.ok(await until(async () => (await hub()).links >= 1, 30000, 500), `the daemon did not connect\n${s.agent.log().slice(-1500)}`);
   }, T);
   after(async () => {
     await s.browser?.close();

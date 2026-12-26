@@ -6,4 +6,4 @@
  * `?` placeholders; no SQLite-only functions; times as ISO-8601 strings
  * (compared as text); booleans as integers 0/1; JSON as text.
  */
-export type { SqlDriver, SqlStatement, SqlValue } from '../types.ts';
+export type { SqlDriver, SqlResult, SqlStatement, SqlValue } from '../types.ts';

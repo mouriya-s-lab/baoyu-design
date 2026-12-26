@@ -11,6 +11,7 @@ import type { ActionKind } from './harness.ts';
 import type { TypeSourceKind } from './type-package.ts';
 import type { DesignSystemDefault } from './design-systems.ts';
 import type { QuickstartCatalog } from './quickstart.ts';
+import type { ConflictAnswer, ReplicaMode } from './replica.ts';
 
 /** A JSON Schema property, the subset the tool schemas use. */
 export interface JsonSchemaProperty {
@@ -67,7 +68,7 @@ export interface ToolAnnotations {
 }
 
 /** `Artifact` actions. */
-export const ARTIFACT_ACTIONS = ['quickstart', 'list', 'publish', 'move', 'read', 'history', 'open', 'call', 'adopt', 'import', 'delete', 'share'] as const;
+export const ARTIFACT_ACTIONS = ['quickstart', 'list', 'publish', 'move', 'read', 'history', 'open', 'call', 'adopt', 'import', 'delete', 'share', 'sync'] as const;
 
 /**
  * The reserved actions a type server answers for the version history (`history`, `read` with `at`), and those a host
@@ -221,6 +222,10 @@ export interface ArtifactArgs {
   asset?: boolean;
   /** share: publish to this cloud remote (by its name), where the person allowed the agent to (`remotes.<name>.agentMayPublish`). */
   cloud?: string;
+  /** sync: answers to the conflicts an earlier sync listed, one per path. */
+  answers?: ConflictAnswer[];
+  /** sync: work on the artifact here (`local`) or on its site (`live`) from now on; omitted, the way it is worked on stays. */
+  mode?: ReplicaMode;
 }
 
 /** The Shell panels `open` can show: the Share panel, or its Export page. */
@@ -446,7 +451,7 @@ const ARTIFACT_SCHEMA: ToolInputSchema = {
     action: {
       type: 'string',
       enum: ARTIFACT_ACTIONS,
-      description: 'What to do: quickstart, list, publish, move, read, history, open, call, adopt, import, delete or share. Omitted: publish.',
+      description: 'What to do: quickstart, list, publish, move, read, history, open, call, adopt, import, delete, share or sync. Omitted: publish.',
     },
     intent: {
       type: 'string',
@@ -544,6 +549,17 @@ const ARTIFACT_SCHEMA: ToolInputSchema = {
       description:
         "share: publish the artifact to this cloud remote (its name, as `open-artifacts remote list` shows it). Requires agentMayPublish on that site or delegated sharing access.",
     },
+    answers: {
+      type: 'array',
+      items: { type: 'object', additionalProperties: true },
+      description:
+        'sync: [{path, use: "mine" | "site" | "both"}], one for each conflict the last sync listed, with a use its offers name: mine keeps this computer\'s file (also one you joined by hand at that path), site takes the site\'s, both keeps each as an item of its own.',
+    },
+    mode: {
+      type: 'string',
+      enum: ['local', 'live'],
+      description: "sync: local works on the copy on this computer and syncs from time to time; live edits it on its site. Omitted: stays as it is. Only when the person asked.",
+    },
   },
 };
 
@@ -620,6 +636,7 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
     '- adopt {url | folder}: take over an artifact, or add an existing folder. Only when the person asks.',
     '- import {source}: make a local copy of an artifact shared to the web, from its copy link (https://…/a/<id>/copy) or its page link, or of a design canvas, a slide deck, a design system or a page shared on claude.ai (https://claude.ai/artifact/<id>), as an artifact of that type (design, slides, design-system or page).',
     "- share {url}: whether it is shared on the local network, and its links. Use cloud to publish to an authorized site, or open the Share panel for the person.",
+    '- sync {url, answers?, mode?}: join this computer\'s copy of a published artifact with its site: sends what changed here, brings what changed there. Copies sync by themselves; call it when the person asks, before you rely on the site\'s newest version, or to answer the conflicts it lists.',
     '- delete {url}: forget an artifact; its folder stays. Only when the person asks.',
   ].join('\n'),
   ArtifactData:
@@ -647,7 +664,7 @@ export const TOOL_ANNOTATIONS: Record<ToolName, ToolAnnotations> = {
  * their `effect` instead, wherever they are listed.
  */
 export const TOOL_ACTION_KINDS: Record<ToolName, Record<string, ActionKind>> = {
-  Artifact: { quickstart: 'read', list: 'read', read: 'read', history: 'read', publish: 'write', move: 'write', call: 'write', import: 'write', open: 'ui', delete: 'remove', adopt: 'remove', share: 'person' },
+  Artifact: { quickstart: 'read', list: 'read', read: 'read', history: 'read', publish: 'write', move: 'write', call: 'write', import: 'write', open: 'ui', delete: 'remove', adopt: 'remove', share: 'person', sync: 'write' },
   // `delete` removes one document inside the artifact (an element of a board): an edit, not removing the artifact.
   ArtifactData: { get: 'read', list: 'read', query: 'read', set: 'write', update: 'write', str_replace: 'write', batch: 'write', delete: 'write' },
   ArtifactComments: { read: 'read', wait: 'read', reply: 'write', resolve: 'write', reopen: 'write' },

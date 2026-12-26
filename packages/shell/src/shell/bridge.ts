@@ -935,14 +935,20 @@ export function startBridge(): () => void {
   });
   // Who has the artifact, for the page's button that hands it on: said again as it changes.
   let offered = JSON.stringify(agentWords());
-  const stopOffer = useShell.subscribe((state, previous) => {
-    if (state.artifact === previous.artifact && state.boot === previous.boot && state.host === previous.host) return;
+  const tellOffer = (): void => {
     const now = JSON.stringify(agentWords());
     if (now === offered) return;
     offered = now;
     sendChromeHello();
+  };
+  const stopOffer = useShell.subscribe((state, previous) => {
+    if (state.artifact === previous.artifact && state.boot === previous.boot && state.host === previous.host) return;
+    tellOffer();
   });
+  // Words with a time in them ("Synced … 5 minutes ago") read differently as it passes.
+  const offerClock = setInterval(tellOffer, 60_000);
   return () => {
+    clearInterval(offerClock);
     stopOffer();
     stopSaved();
     stopActive();

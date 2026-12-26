@@ -165,7 +165,7 @@ describe('cloudflare: a person\'s own type on the product Worker under wrangler 
     const linkToken = Object.values(remotes)[0]?.accessToken;
     assert.ok(linkToken, 'the daemon keeps no Link token');
     const hello = await (await fetch(`${app}/api/open-artifacts.link.hello`, { headers: { authorization: `Bearer ${linkToken}` } })).json();
-    assert.deepEqual(hello.features, { requests: 1, agents: 1, pages: 1, types: 1, share: 1, folders: 1, eventSocket: 1 }, JSON.stringify(hello));
+    assert.deepEqual(hello.features, { requests: 1, agents: 1, sync: 1, pages: 1, types: 1, share: 1, folders: 1, eventSocket: 1 }, JSON.stringify(hello));
     assert.equal(hello.typesPublish, 'admins', JSON.stringify(hello));
 
     // 3. The owner's own type, and an artifact of it the agent makes; not on the site yet: refused.
@@ -234,7 +234,8 @@ describe('cloudflare: a person\'s own type on the product Worker under wrangler 
     const took = Date.now() - moved;
     assert.ok(await ready(page));
     assert.ok(await until(async () => (await inPage(join, 'document.body.dataset.version')) === '1.1.0', 45000), 'the viewer\'s open page did not get the new version');
-    assert.equal(await inPage(page, "document.querySelector('[data-vote=vic]')?.textContent"), 'soup', 'the data stays across the version');
+    // The page draws the votes once it has read them, after its start.
+    assert.ok(await until(async () => (await inPage(page, "document.querySelector('[data-vote=vic]')?.textContent")) === 'soup', 20000), 'the data stays across the version');
     assert.deepEqual(d1(ctx.state, `SELECT version, complete FROM type_packages WHERE uid = '${UID}'`), [{ version: '1.1.0', complete: 1 }]);
     assert.deepEqual(d1(ctx.state, `SELECT DISTINCT version FROM type_package_chunks WHERE uid = '${UID}'`), [{ version: '1.1.0' }]);
     assert.ok(d1(ctx.state, `SELECT COUNT(*) AS n FROM type_package_chunks WHERE uid = '${UID}'`)[0].n >= 3, 'the package is in several rows');

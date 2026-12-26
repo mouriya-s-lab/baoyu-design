@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, before, describe, it } from 'node:test';
-import { LINK_API_PREFIX, type LinkArtifact, type LinkArtifactsResult, type LinkDeviceStart, type LinkFilesResult, type LinkHello, type LinkManifest, type LinkToken } from '@openartifactsai/protocol';
+import { LINK_API_PREFIX, type LinkArtifact, type LinkArtifactsResult, type LinkChanges, type LinkDeviceStart, type LinkFilesResult, type LinkHello, type LinkManifest, type LinkToken } from '@openartifactsai/protocol';
 import { archiveEntries, writeZip, TYPES, TITLE_FROM, contentDirOf, readArtifactTitle, type TypeName } from '@openartifactsai/type-server';
 import { APP_MAX_BODY_BYTES, appRouter, createAppHandler, type AppCtx } from '../src/core/app/index.ts';
 import type { Catalog } from '../src/core/catalog/catalog.ts';
@@ -166,7 +166,7 @@ describe('Link on a Node host, end to end', () => {
     const events = new HostEvents();
     events.on('agent-changed', ({ userId }) => agentChanges.push(userId));
     presence = createLinkPresence({ onChange: (userId) => events.emit('agent-changed', { userId }) });
-    rooms = await createRooms({ config, catalog, dataDir, assetsDir: assets, events, linkPresence: presence, log: () => undefined });
+    rooms = await createRooms({ config, catalog, dataDir, assetsDir: assets, events, linkPresence: presence, changeWatch: { settleMs: 50, lookMs: 200 }, log: () => undefined });
     const services = nodeServices({ catalog, config, rooms, events, uiDir, linkOnline: (userId) => presence.online(userId) });
     const linkServices = nodeLinkServices({ rooms, catalog, events, presence, archive: services.archive, version: HOST_VERSION });
     stopLink = linkServices.stop;
@@ -217,6 +217,18 @@ describe('Link on a Node host, end to end', () => {
     // Both markers: a daemon from before the rename checks `openArtifact === 1`.
     assert.equal(hello.openArtifacts, 1);
     assert.equal((hello as unknown as { openArtifact?: number }).openArtifact, 1);
+    assert.equal(hello.features?.sync, 1);
+    // What a computer that only syncs from time to time asks: which artifacts changed since `since`.
+    const changedSince = async (since: number | string): Promise<LinkChanges> => (await (await fetch(link('changes', `?since=${since}`), { headers: bearer(access) })).json()) as LinkChanges;
+    /** Waits until the artifact is among those changed since `since`; its number. */
+    const changed = async (id: string, since: number | string, what: string): Promise<number> => {
+      for (const end = Date.now() + 5000; Date.now() < end; await new Promise((done) => setTimeout(done, 20))) {
+        const found = (await changedSince(since)).artifacts.find((artifact) => artifact.id === id);
+        if (found) return found.change;
+      }
+      throw new Error(`no change number for ${what}`);
+    };
+    const { cursor: start } = (await (await fetch(link('changes'), { headers: bearer(access) })).json()) as LinkChanges;
 
     // 2. Publish: a real archive under a fresh id.
     const chunks: Buffer[] = [];
@@ -231,6 +243,7 @@ describe('Link on a Node host, end to end', () => {
     assert.equal(published.title, 'Whiteboard element test');
     assert.equal(published.url, `${app}/a/${id}`);
     assert.equal((await catalog.getArtifact(id))!.ownerUser, ada.id);
+    await changed(id, start, 'the published artifact');
 
     // 3. The manifest is the export zip's file list.
     const manifest = (await (await fetch(link('manifest', `?id=${id}`), { headers: bearer(access) })).json()) as LinkManifest;
@@ -261,7 +274,10 @@ describe('Link on a Node host, end to end', () => {
     const note = JSON.stringify({ type: 'note', x: 10, y: 20, text: 'From the laptop', color: 'yellow' });
     response = await post('files', access, { id, writes: [{ path: 'db/elements/linkpushed.json', content: Buffer.from(note).toString('base64'), if_match: null }] });
     assert.equal(response.status, 200);
-    assert.deepEqual(((await response.json()) as LinkFilesResult).results, [{ path: 'db/elements/linkpushed.json', etag: sha(note) }]);
+    const pushed = (await response.json()) as LinkFilesResult;
+    assert.deepEqual(pushed.results, [{ path: 'db/elements/linkpushed.json', etag: sha(note) }]);
+    // Its own number, which is all there is to know: the computer that pushed asks for nothing again.
+    assert.equal(((await (await fetch(link('manifest', `?id=${id}`), { headers: bearer(access) })).json()) as LinkManifest).change, pushed.change!.to);
     await until(() => socket.text().includes('From the laptop'), 5000);
     await events.none(300);
 
@@ -276,6 +292,7 @@ describe('Link on a Node host, end to end', () => {
     response = await fetch(link('files', `?id=${id}&path=db/elements/bypage.json`), { headers: bearer(access) });
     assert.equal(response.status, 200);
     assert.match(await response.text(), /From the page/);
+    let seen = await changed(id, pushed.change!.to, "the page's edit");
 
     // 7. A page sends the agent something: a live wake.
     await rooms.typeApi.wake(id, { threads: [{ id: 'th1', text: 'Please tidy up' } as never] });
@@ -288,11 +305,14 @@ describe('Link on a Node host, end to end', () => {
     assert.equal(created.status, 200, created.body);
     const threads = (await (await post('call', access, { id, action: 'open-artifacts.comments.read', args: {} })).json()) as { threads: Array<{ id: string }> };
     assert.ok(threads.threads.length >= 1);
+    seen = await changed(id, seen, 'the comment');
     response = await post('call', access, { id, action: 'open-artifacts.comments.reply', args: { thread_id: threads.threads[0]!.id, text: 'Done' } });
     assert.equal(response.status, 200, await response.clone().text());
+    seen = await changed(id, seen, "the agent's reply");
     response = await post('call', access, { id, action: 'open-artifacts.db.write', args: { writes: [{ op: 'set', path: 'elements/bycall', data: { type: 'note', x: 5, y: 5, text: 'By call', color: 'green' } }] } });
     assert.equal(response.status, 200, await response.clone().text());
     assert.match(await readFile(join(rooms.rootOf(id), 'db', 'elements', 'bycall.json'), 'utf8'), /By call/);
+    seen = await changed(id, seen, 'a document written through call');
     // A daemon from before the rename names the reserved actions the older way.
     response = await post('call', access, { id, action: 'open-artifact.db.write', args: { writes: [{ op: 'set', path: 'elements/byoldcall', data: { type: 'note', x: 9, y: 9, text: 'By older call', color: 'green' } }] } });
     assert.equal(response.status, 200, await response.clone().text());
@@ -309,16 +329,16 @@ describe('Link on a Node host, end to end', () => {
     const again = new AbortController();
     response = await fetch(link('events'), { headers: bearer(access), signal: again.signal });
     const replay = new EventReader(response);
-    const seen: string[] = [];
+    const replayed: string[] = [];
     for (;;) {
       try {
-        seen.push((await replay.next(400)).id);
+        replayed.push((await replay.next(400)).id);
       } catch {
         break;
       }
     }
-    assert.ok(seen.includes(edited.id) && seen.includes(woken.id), JSON.stringify(seen));
-    assert.equal((await post('ack', access, { ids: seen })).status, 200);
+    assert.ok(replayed.includes(edited.id) && replayed.includes(woken.id), JSON.stringify(replayed));
+    assert.equal((await post('ack', access, { ids: replayed })).status, 200);
     again.abort();
     const last = new AbortController();
     response = await fetch(link('events'), { headers: bearer(access), signal: last.signal });
@@ -332,6 +352,8 @@ describe('Link on a Node host, end to end', () => {
     assert.ok((await catalog.getArtifact(id))!.trashedAt);
     const listed = (await (await fetch(link('artifacts'), { headers: bearer(access) })).json()) as { artifacts: LinkArtifact[] };
     assert.ok(!listed.artifacts.some((artifact) => artifact.id === id));
+    const without = await changedSince(seen);
+    assert.deepEqual(without.artifacts.map((artifact) => [artifact.id, artifact.removed]), [[id, true]]);
 
     // 11. Publish it again under the same id: the trashed one is replaced (the type server closed it, its folder
     // removed and unpacked anew), and it is live again.
@@ -342,6 +364,7 @@ describe('Link on a Node host, end to end', () => {
     await assert.rejects(readFile(join(rooms.rootOf(id), 'stale.txt')));
     const relisted = (await (await fetch(link('artifacts'), { headers: bearer(access) })).json()) as { artifacts: LinkArtifact[] };
     assert.ok(relisted.artifacts.some((artifact) => artifact.id === id));
+    await changed(id, without.cursor, 'the artifact published again');
   });
 
   const libraryRename = (id: string, title: string): Promise<Response> =>

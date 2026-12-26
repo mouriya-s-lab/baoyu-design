@@ -7,6 +7,7 @@
  *   times are settled (`keptHashHolds`: a file written moments ago is read again).
  * - A write checks its own `if_match`, then lands atomically (a temp file beside it, then a rename). The host's type
  *   server sees it as an outside change, like an edit made in a local editor, and picks it up.
+ * - An `atomic` request writes all of its files or none (`writeTogether`).
  * - Refused, for the whole request before anything is written: paths under `doc/` and `sheet/` (the server writes
  *   them), `.artifact.json`, `history/` (each server's own version history: `linkSynced` in the protocol), `_agent/`,
  *   paths an archive leaves out, paths that climb out of the folder or through a symbolic link, and content past the
@@ -14,8 +15,8 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { lstat, mkdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { createReadStream, lstatSync, mkdirSync, renameSync, rmSync, unlinkSync } from 'node:fs';
+import { lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { keptHashHolds, serverWrittenPath, type KeptFileHash, type LinkFile, type LinkWrite, type LinkWriteResult } from '@openartifactsai/protocol';
 // The archive rules alone, not the type server's entry: this module is also bundled into a Worker (the Cloudflare room).
@@ -32,6 +33,19 @@ interface Cached extends KeptFileHash {
   etag: string;
 }
 
+/** One write of a request that passed its checks. */
+interface Planned {
+  write: LinkWrite;
+  file: string;
+  /** Null: the file is deleted. */
+  bytes: Buffer | null;
+  /** A folder of nothing but files the same request deletes is in its place: it goes first. */
+  clears?: true;
+}
+
+/** Runs a task while nothing else in this process writes the artifact's files. */
+type InTurn = <T>(task: () => Promise<T>) => Promise<T>;
+
 const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
 
 async function hashFile(file: string): Promise<string> {
@@ -44,6 +58,16 @@ async function hashFile(file: string): Promise<string> {
 const within = (outer: string, inner: string): boolean => {
   const rel = relative(outer, inner);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+};
+
+/** What says a file is as it was, or null when it is not there. */
+const stampOf = (file: string): string | null => {
+  try {
+    const info = lstatSync(file);
+    return `${info.ino}:${info.size}:${info.mtimeMs}`;
+  } catch {
+    return null;
+  }
 };
 
 /** Why a path may not be written by a Link, or null when it may. */
@@ -72,12 +96,15 @@ function decodeBase64(text: string): Buffer | null {
  * The files of artifacts kept at `rootOf(id)`. `afterWrite` hears the paths each write request changed (a page
  * artifact's frame core is told of them: `FrameCore.noteChanges`, as a watcher would on a computer).
  *
+ * `exclusive` runs a task in the artifact's turn among everything else that writes its files here: its pages' edits, and
+ * other instances of this. Without it only the requests made to this one are kept apart.
+ *
  * `folders` brings a folder here that is kept elsewhere. A write is answered once it is safe there: the computer that
  * pushed it takes the answer as what the site has, and would pull an older file over its own if the write were lost.
  */
 export function createArtifactFiles(
   rootOf: (artifactId: string) => string,
-  options: { afterWrite?: (artifactId: string, paths: string[]) => void; folders?: Pick<ArtifactFolders, 'ready' | 'saved' | 'listing'> } = {},
+  options: { afterWrite?: (artifactId: string, paths: string[]) => void; exclusive?: <T>(artifactId: string, task: () => Promise<T>) => Promise<T>; folders?: Pick<ArtifactFolders, 'ready' | 'saved' | 'listing'> } = {},
 ): ArtifactFiles & { clearCache(): void } {
   const cache = new Map<string, Cached>();
   const queues = new Map<string, Promise<unknown>>();
@@ -116,8 +143,20 @@ export function createArtifactFiles(
     }
   };
 
-  /** Checks that `file`'s nearest existing parent is inside `root` (no symbolic link leads out) and `file` is no link. */
-  const assertContained = async (root: string, path: string): Promise<string> => {
+  /** Whether every file in the folder `dir` is one of `files`. */
+  const holdsOnly = async (dir: string, files: ReadonlySet<string>): Promise<boolean> => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const at = join(dir, entry.name);
+      if (!(entry.isDirectory() ? await holdsOnly(at, files) : files.has(at))) return false;
+    }
+    return true;
+  };
+
+  /**
+   * Checks that `file`'s nearest existing parent is inside `root` (no symbolic link leads out) and `file` is no link.
+   * `deleted`: the files the same request takes away together with this write; a folder of only those may be replaced.
+   */
+  const assertContained = async (root: string, path: string, deleted?: ReadonlySet<string>): Promise<{ file: string; clears?: true }> => {
     const file = resolve(root, ...path.split('/'));
     if (!within(root, file) || file === root) throw httpError('invalid_argument', `${path} climbs out of the artifact folder.`);
     let parent = dirname(file);
@@ -137,11 +176,110 @@ export function createArtifactFiles(
     try {
       const info = await lstat(file);
       if (info.isSymbolicLink()) throw httpError('invalid_argument', `${path} is a symbolic link on the host.`);
-      if (info.isDirectory()) throw httpError('invalid_argument', `${path} is a folder on the host.`);
+      if (info.isDirectory()) {
+        if (deleted && (await holdsOnly(file, deleted))) return { file, clears: true };
+        throw httpError('invalid_argument', `${path} is a folder on the host.`);
+      }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      // ENOTDIR: a file where the path needs a folder.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && (error as NodeJS.ErrnoException).code !== 'ENOTDIR') throw error;
     }
-    return file;
+    return { file };
+  };
+
+  /**
+   * Applies `planned` as one change: every `if_match` holds and all of it is written, or nothing is. `placed` hears the
+   * paths that changed, also when it fails.
+   *
+   * All new contents are written aside first, in the artifact's folder. The files are then checked and put in place in
+   * one go, in the artifact's turn (`inTurn`): a page's edit is either seen by the check or comes after all of it, and
+   * then checks for itself what it is written on. What remains possible: the process dies, or the disk refuses a rename,
+   * between two of those renames. Then the first files are in place and the rest are not. The computer gets no answer,
+   * finds the files it had sent when it reads the manifest again, and sends the rest.
+   */
+  const writeTogether = async (root: string, planned: readonly Planned[], placed: (path: string) => void, inTurn: InTurn): Promise<LinkWriteResult[]> => {
+    const aside = new Map<Planned, string>();
+    /** Checks and places. A document or a comment is written in one step, whoever's turn it is: hence the second look. */
+    const place = async (): Promise<LinkWriteResult[]> => {
+      for (;;) {
+        const before = planned.map(({ file }) => stampOf(file));
+        const etags: Array<string | null> = [];
+        for (const { file } of planned) etags.push(await currentEtag(file));
+        // Written while it was read here: look again.
+        if (planned.some(({ file }, i) => stampOf(file) !== before[i])) continue;
+        if (planned.some(({ write }, i) => write.if_match !== undefined && write.if_match !== etags[i])) {
+          return planned.map(({ write }, i): LinkWriteResult => (write.if_match !== undefined && write.if_match !== etags[i] ? { path: write.path, conflict: true, etag: etags[i]! } : { path: write.path, etag: etags[i]! }));
+        }
+        // Nothing below waits for anything.
+        for (const [i, { write, file, bytes }] of planned.entries()) {
+          if (bytes !== null || etags[i] === null) continue;
+          unlinkSync(file);
+          placed(write.path);
+        }
+        return planned.map((item): LinkWriteResult => {
+          const { write, file, bytes, clears } = item;
+          cache.delete(file);
+          if (bytes === null) return { path: write.path, etag: null };
+          if (clears) rmSync(file, { recursive: true });
+          mkdirSync(dirname(file), { recursive: true });
+          renameSync(aside.get(item)!, file);
+          aside.delete(item);
+          placed(write.path);
+          return { path: write.path, etag: sha256(bytes) };
+        });
+      }
+    };
+    try {
+      for (const item of planned) {
+        if (item.bytes === null) continue;
+        const temp = join(root, `.tmp-${randomBytes(6).toString('hex')}`);
+        aside.set(item, temp);
+        await writeFile(temp, item.bytes);
+      }
+      return await inTurn(place);
+    } finally {
+      for (const temp of aside.values()) await rm(temp, { force: true });
+    }
+  };
+
+  /** Applies each of `planned` on its own: one whose `if_match` does not hold is left out. `placed` hears the paths written. */
+  const writeEach = async (planned: readonly Planned[], placed: (path: string) => void): Promise<LinkWriteResult[]> => {
+    const results: LinkWriteResult[] = [];
+    for (const { write, file, bytes } of planned) {
+      const current = await currentEtag(file);
+      if (write.if_match !== undefined && write.if_match !== current) {
+        results.push({ path: write.path, conflict: true, etag: current });
+        continue;
+      }
+      if (bytes === null) {
+        if (current !== null) await unlink(file);
+        cache.delete(file);
+        placed(write.path);
+        results.push({ path: write.path, etag: null });
+        continue;
+      }
+      await mkdir(dirname(file), { recursive: true });
+      const temp = join(dirname(file), `.tmp-${randomBytes(6).toString('hex')}`);
+      const readAt = Date.now();
+      try {
+        await writeFile(temp, bytes);
+        await rename(temp, file);
+      } catch (error) {
+        await rm(temp, { force: true });
+        throw error;
+      }
+      placed(write.path);
+      const etag = sha256(bytes);
+      try {
+        const info = await lstat(file);
+        if (cache.size >= MAX_CACHED) cache.clear();
+        cache.set(file, { size: info.size, mtimeMs: info.mtimeMs, readAt, etag });
+      } catch {
+        /* the cache fills on the next manifest */
+      }
+      results.push({ path: write.path, etag });
+    }
+    return results;
   };
 
   /** Runs one artifact's writes one request at a time. */
@@ -197,12 +335,13 @@ export function createArtifactFiles(
       }
     },
 
-    write(artifactId, writes, _author) {
+    write(artifactId, writes, _author, { atomic = false } = {}) {
       return serialized(artifactId, async () => {
         const root = await folderOf(artifactId);
         // Check everything first: a refused path fails the whole request.
-        const planned: Array<{ write: LinkWrite; file: string; bytes: Buffer | null }> = [];
+        const planned: Planned[] = [];
         const seen = new Set<string>();
+        const deleted = atomic ? new Set(writes.filter((write) => write.content === null).map((write) => resolve(root, ...write.path.split('/')))) : undefined;
         for (const write of writes) {
           const refusal = linkWriteRefusal(write.path);
           if (refusal) throw httpError('invalid_argument', `${write.path} ${refusal}.`);
@@ -215,47 +354,20 @@ export function createArtifactFiles(
             const limit = importFileLimit(write.path);
             if (bytes.byteLength > limit) throw httpError('too_large', `${write.path} is ${bytes.byteLength} bytes; the limit for it is ${limit}.`);
           }
-          planned.push({ write, file: await assertContained(root, write.path), bytes });
+          planned.push({ write, ...(await assertContained(root, write.path, deleted)), bytes });
         }
 
-        const results: LinkWriteResult[] = [];
-        for (const { write, file, bytes } of planned) {
-          const current = await currentEtag(file);
-          if (write.if_match !== undefined && write.if_match !== current) {
-            results.push({ path: write.path, conflict: true, etag: current });
-            continue;
-          }
-          if (bytes === null) {
-            if (current !== null) await unlink(file);
-            cache.delete(file);
-            results.push({ path: write.path, etag: null });
-            continue;
-          }
-          await mkdir(dirname(file), { recursive: true });
-          const temp = join(dirname(file), `.tmp-${randomBytes(6).toString('hex')}`);
-          const readAt = Date.now();
-          try {
-            await writeFile(temp, bytes);
-            await rename(temp, file);
-          } catch (error) {
-            await rm(temp, { force: true });
-            throw error;
-          }
-          const etag = sha256(bytes);
-          try {
-            const info = await lstat(file);
-            if (cache.size >= MAX_CACHED) cache.clear();
-            cache.set(file, { size: info.size, mtimeMs: info.mtimeMs, readAt, etag });
-          } catch {
-            /* the cache fills on the next manifest */
-          }
-          results.push({ path: write.path, etag });
+        const changed: string[] = [];
+        let results: LinkWriteResult[];
+        try {
+          const inTurn: InTurn = (task) => (options.exclusive ? options.exclusive(artifactId, task) : task());
+          const placed = (path: string): void => void changed.push(path);
+          results = atomic ? await writeTogether(root, planned, placed, inTurn) : await inTurn(() => writeEach(planned, placed));
+        } finally {
+          // Also of a request that failed on the way: what it wrote is there.
+          if (changed.length) options.afterWrite?.(artifactId, changed);
         }
-        const changed = results.filter((r) => !('conflict' in r)).map((r) => r.path);
-        if (changed.length) {
-          options.afterWrite?.(artifactId, changed);
-          await options.folders?.saved(artifactId);
-        }
+        if (changed.length) await options.folders?.saved(artifactId);
         return results;
       });
     },

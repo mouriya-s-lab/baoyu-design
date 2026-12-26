@@ -507,6 +507,11 @@ export interface TypeApiPresence {
   /** false: an idle owner session is not woken; what is sent waits for its next turn. Left out: it is woken. */
   wakesIdle?: boolean;
   /**
+   * On a site: the owner's computer keeps its own copy and syncs it from time to time. When it last did, ISO; what is
+   * sent is handed over at its next sync. `presence` is `offline` then, and pages say the time instead.
+   */
+  syncedAt?: string;
+  /**
    * How many of what pages sent about this artifact still wait in the inbox of the session they went to (its owner's,
    * or the inbox of artifacts with no owner). 0 once that session took them. Left out by a host that cannot tell.
    */

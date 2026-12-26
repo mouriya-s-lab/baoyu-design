@@ -168,6 +168,7 @@ export const docComments: CommentsController<DocAnchor> = createComments<DocAnch
   agentName: () => agentName(),
   agentWakesIdle: () => useCommentUi.getState().agent?.wakesIdle,
   agentUnowned: () => useCommentUi.getState().agent?.unowned,
+  agentSyncedAt: () => useCommentUi.getState().agent?.syncedAt,
   viewerName: () => myName() ?? 'You',
   noun: uiText('doc'),
   labels: { uiText, uiFormat },

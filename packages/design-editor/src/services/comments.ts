@@ -81,6 +81,7 @@ export const designComments = createComments<DesignAnchor>({
   agentName: () => useAgent.getState().status.name,
   agentWakesIdle: () => useAgent.getState().status.wakesIdle,
   agentUnowned: () => useAgent.getState().status.unowned,
+  agentSyncedAt: () => useAgent.getState().status.syncedAt,
   onModeChange(on) {
     if (!on) return;
     const view = useView.getState();

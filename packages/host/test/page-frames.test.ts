@@ -14,12 +14,13 @@
  */
 
 import assert from 'node:assert/strict';
+import { statSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, request, type IncomingHttpHeaders, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it, test } from 'node:test';
-import { installedTypeCsp } from '@openartifactsai/protocol';
+import { installedTypeCsp, linkSynced } from '@openartifactsai/protocol';
 import { archiveEntries, importArchive, writeZip } from '../../type-server/src/archive.ts';
 import { Catalog } from '../src/core/catalog/catalog.ts';
 import { parseConfig } from '../src/core/config.ts';
@@ -35,7 +36,9 @@ import { parseNodeEnv } from '../src/node/env.ts';
 import { frameLevelOf, framePeople, nodeFrameTypes, pageNetworkPolicy, pageServices, parsePageNetwork } from '../src/node/frames.ts';
 import { startHost } from '../src/node/host.ts';
 import { createRooms, type HostRooms } from '../src/node/rooms.ts';
+import { createArtifactFiles } from '../src/node/files.ts';
 import { openSqlite } from '../src/node/sqlite.ts';
+import { assertNumbered, assertQuiet, PAGE_CHANGES, type ChangeSite } from './change-kinds.ts';
 
 const KEYS = ['p'.repeat(40)];
 const TYPES_DIR = join(import.meta.dirname, '..', '..', '..', 'artifact-types');
@@ -47,7 +50,7 @@ interface Answer {
   body: string;
 }
 
-function call(port: number, path: string, headers: Record<string, string>, body?: string): Promise<Answer> {
+function call(port: number, path: string, headers: Record<string, string>, body?: string | Uint8Array): Promise<Answer> {
   return new Promise((done, reject) => {
     const req = request({ host: '127.0.0.1', port, path, headers, method: body ? 'POST' : 'GET' }, (res) => {
       const chunks: Buffer[] = [];
@@ -264,6 +267,7 @@ describe('page artifacts on the site', () => {
       events,
       linkPresence: { online: () => false },
       frames: { types: nodeFrameTypes({ typesDir: TYPES_DIR, clientDir: client }), network: 'self' },
+      changeWatch: { settleMs: 60, lookMs: 150 },
     });
     route = dispatchByHost({ rooms, app: (_req, res) => res.writeHead(404).end('app') });
 
@@ -387,6 +391,43 @@ describe('page artifacts on the site', () => {
     assert.equal((await api(viewer, 'downloads', 'check')).result, true);
     assert.equal((await api(editor, 'comments', 'sendToAgent', { text: 'try again' })).error.code, 'forbidden');
     assert.equal((await api(editor, 'comments', 'list')).result.threads.length, 1);
+  });
+
+  it('gives a page a change number for every kind of change, and none without one', async () => {
+    const row = await catalog.createArtifact({ type: 'page', title: 'Changing', ownerUser: ada.id });
+    const root = rooms.rootOf(row.id);
+    await mkdir(root, { recursive: true });
+    await writeFile(join(root, '.artifact.json'), JSON.stringify({ type: 'page', id: row.id, capabilities: { db: true, comments: true, assets: true, artifact: true } }));
+    await writeFile(join(root, 'index.html'), '<!doctype html><title>Poll</title><p>One</p>');
+    const host = contentHost(row.id);
+    const base = await shellPath(row, user(ada), 'owner');
+    const reads = createArtifactFiles((id) => rooms.rootOf(id));
+    const number = async (): Promise<{ change: number; at: string }> => {
+      const [found] = await catalog.driver.all<{ n: number; at: string }>('SELECT change_seq AS n, changed_at AS at FROM artifacts WHERE id = ?', [row.id]);
+      return { change: Number(found!.n), at: found!.at };
+    };
+    const site: ChangeSite = {
+      async page(route, sent = {}) {
+        const answer = await call(port, base + route, { host, origin: `http://${host}`, 'content-type': sent.type ?? 'application/json' }, sent.bytes ?? (sent.body === undefined ? undefined : JSON.stringify(sent.body)));
+        assert.equal(answer.status, 200, `${route}: ${answer.body}`);
+        return JSON.parse(answer.body) as Record<string, unknown>;
+      },
+      action: async (name, args) => (await rooms.action(row.id, name, args)) as Record<string, unknown>,
+      number,
+      files: async () => Object.fromEntries(Object.entries(await reads.manifest(row.id)).filter(([name]) => linkSynced(name)).map(([name, { etag }]) => [name, etag])),
+      newest: (paths) => Math.max(0, ...paths.map((name) => statSync(join(root, name), { throwIfNoEntry: false })?.mtimeMs ?? 0)),
+    };
+    const memo = {};
+    for (const kind of PAGE_CHANGES) await assertNumbered(site, kind, memo);
+    await assertQuiet(site);
+    // What it declares is in no file that travels: whoever sets it says so.
+    const services = pageServices(rooms as HostRooms & { frames: NonNullable<HostRooms['frames']> }, events, catalog);
+    const before = (await number()).change;
+    await services.setCapabilities(row.id, { db: true }, LINK_AUTHOR);
+    const set = (await number()).change;
+    assert.ok(set > before);
+    await services.setCapabilities(row.id, { db: true }, LINK_AUTHOR);
+    assert.equal((await number()).change, set, 'the same again is no change');
   });
 
   it('serves the page on its page host, read only, with the network policy\'s CSP', async () => {

@@ -185,6 +185,38 @@ test('two computers, one on a socket and one on a stream, each hear a wake; one 
   }
 });
 
+test('news goes to each computer but the one it came from, and what one of them acknowledges or skips is gone for that one alone', async () => {
+  const { catalog, ada, board, wake, token, link, wakeRow } = await site();
+  const one = await token(ada.id);
+  const two = await token(ada.id);
+  const hub = wake();
+  await hub.feedReady();
+  const first = await link(hub, one.accessToken);
+  const second = await link(hub, two.accessToken);
+  hub.emit('artifact-touched', { id: board.id, author: 'owner', paths: ['db/by-one'], from: one.token.id });
+  await until(() => second.sent.length === 1, 'the edit of the first computer at the second');
+  assert.deepEqual([second.sent[0]!.type, second.sent[0]!.paths], ['files', ['db/by-one']]);
+  hub.emit('artifact-touched', { id: board.id, author: 'owner', paths: ['db/by-page'] });
+  await until(() => first.sent.length === 1 && second.sent.length === 2, 'the edit of a page at both');
+  assert.deepEqual(first.sent[0]!.paths, ['db/by-page']);
+  const wakeId = (await wakeRow(board.id, ada.id, 'for one of them')).id;
+  hub.emit('outbox', { userId: ada.id });
+  await until(() => first.sent.length === 2 && second.sent.length === 3, 'the wake at both');
+
+  // The first has them all; the second does not have the artifact.
+  await catalog.ackOutbox(ada.id, first.sent.map((e) => Number(e.id)), { computer: one.token.id });
+  const again = async (accessToken: string): Promise<Array<{ type: string }>> => {
+    const ws = await link(hub, accessToken);
+    await quiet();
+    return ws.sent as Array<{ type: string }>;
+  };
+  assert.deepEqual(await again(one.accessToken), []);
+  assert.deepEqual((await again(two.accessToken)).map((e) => e.type), ['files', 'files'], 'its own news still waits; the wake is taken for all');
+  await catalog.ackOutbox(ada.id, [], { computer: two.token.id, skip: second.sent.map((e) => Number(e.id)) });
+  assert.deepEqual(await again(two.accessToken), []);
+  assert.ok(wakeId > 0);
+});
+
 test('a wake claimed by an instance that ended before it was sent goes out with the next instance', async () => {
   const { catalog, ada, board, wake, token, link, wakeRow } = await site();
   const { accessToken } = await token(ada.id);

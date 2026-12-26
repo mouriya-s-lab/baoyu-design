@@ -216,6 +216,9 @@ describe('a comment whose agent session was closed', { skip: skip() }, () => {
     const { id, folder } = await board('Closed session board');
     const published = await cli(['publish', folder], { as: null });
     assert.equal(published.code, 0, published.stderr);
+    // Edited on the site from here on: what follows is about changes that travel at once.
+    const live = await cli(['sync', id, '--live'], { as: null });
+    assert.equal(live.code, 0, live.stdout + live.stderr);
     const page = await ctx.owner.load(`${ctx.app}/a/${id}`, { ready: "location.hostname.endsWith('.content.localhost') && document.getElementById('root')?.childElementCount > 0", ignore: IGNORE });
     await comment(page, 'Which chapter is this?');
     assert.ok(await shows(page, WAITING), 'the card does not say what the comment waits for');

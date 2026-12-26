@@ -136,12 +136,15 @@ describe('remote MCP on a Node host, end to end', () => {
     assert.ok((summary.actions as Array<{ name: string }>).some((a) => a.name === 'check'));
 
     const notes = 'Went well: shipping.';
+    const before = (await host.catalog.getArtifact(id))!.change!;
     const written = textOf(await client.callTool('Artifact', { action: 'publish', url, files: { 'notes.md': notes } }));
     assert.ok(!written.error, JSON.stringify(written));
     const read = textOf(await client.callTool('Artifact', { action: 'read', url, path: 'notes.md' }));
     assert.equal(read.content, notes);
     const stale = textOf(await client.callTool('Artifact', { action: 'publish', url, files: { 'notes.md': 'x' }, if_match: { 'notes.md': '0'.repeat(64) } }));
     assert.equal((stale.error as { code: string }).code, 'conflict');
+    // A computer that syncs from time to time finds it by the number the write gave.
+    assert.ok((await host.catalog.getArtifact(id))!.change! > before);
 
     const comments = textOf(await client.callTool('ArtifactComments', { action: 'read', url }));
     assert.ok(!comments.error, JSON.stringify(comments));

@@ -69,6 +69,8 @@ export interface AgentBadge {
   wakesIdle?: boolean;
   /** true: no agent session owns this artifact yet (`AgentStatus.unowned`). */
   unowned?: boolean;
+  /** When the owner's computer last synced its copy (`AgentStatus.syncedAt`): what is sent goes with the next sync. */
+  syncedAt?: string;
   /** The owner session as its app shows it, said under "Working…" (`AgentStatus.session`). */
   session?: AgentSessionInfo;
 }

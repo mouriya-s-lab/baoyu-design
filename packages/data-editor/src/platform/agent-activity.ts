@@ -26,6 +26,8 @@ export interface AgentActivityState {
   wakesIdle: boolean;
   /** `true`: no agent session owns this artifact yet. */
   unowned?: boolean;
+  /** On a site: when the owner's computer last synced its copy; a request goes with its next sync. */
+  syncedAt?: string;
   /** A new request for an already open page. */
   place?: AgentView | null;
 }
@@ -44,7 +46,7 @@ export function watchAgentActivity(agent: AgentCapability | null | undefined): (
   const stop = watchAgentStatus(agent, (status: AgentStatus) => {
     const changed = status.shows?.n !== previous;
     useAgentActivity.setState({
-      available: status.available, name: status.name, wakesIdle: status.wakesIdle !== false, unowned: status.unowned === true,
+      available: status.available, name: status.name, wakesIdle: status.wakesIdle !== false, unowned: status.unowned === true, syncedAt: status.syncedAt,
       ...(first ? { place: null } : changed ? { place: status.shows ?? null } : {}),
     });
     first = false;

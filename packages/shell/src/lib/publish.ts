@@ -44,6 +44,8 @@ export interface RemoteInfo {
   signedIn: boolean;
   /** Its event stream is up. */
   connected: boolean;
+  /** It needs none now: only local copies are published there. */
+  idle?: boolean;
   /** Its last call reached it. */
   reachable: boolean;
   lastEventId: string | null;
@@ -233,11 +235,14 @@ export function publishedOf(remotes: readonly RemoteInfo[] | null, id: string): 
 /** A remote's state as its row shows it. */
 export type RemoteState = 'connected' | 'connecting' | 'unreachable' | 'signed_out';
 
-/** A remote's row state: signed out first (it needs the person), then unreachable, then whether its stream is up. */
-export function remoteState(remote: Pick<RemoteInfo, 'signedIn' | 'reachable' | 'connected'>): RemoteState {
+/**
+ * A remote's row state: signed out first (it needs the person), then unreachable, then whether its stream is up. One
+ * with only local copies keeps none open: it counts as connected.
+ */
+export function remoteState(remote: Pick<RemoteInfo, 'signedIn' | 'reachable' | 'connected' | 'idle'>): RemoteState {
   if (!remote.signedIn) return 'signed_out';
   if (!remote.reachable) return 'unreachable';
-  return remote.connected ? 'connected' : 'connecting';
+  return remote.connected || remote.idle ? 'connected' : 'connecting';
 }
 
 /** The sync state of a published artifact, as the panel says it. */

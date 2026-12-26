@@ -381,6 +381,12 @@ export interface AgentStatus {
   /** true: no agent session owns this artifact yet; sent comments wait until a session takes it over (Ask Agent). */
   unowned?: boolean;
   /**
+   * On a site whose owner works on a copy on their own computer: when that copy last synced, ISO. What is sent is
+   * handed to the agent at its next sync, and pages say that time. Left out: the owner's computer is connected, or
+   * there is no such copy.
+   */
+  syncedAt?: string;
+  /**
    * true: the agent asked the person something (a form, a question in the chat) and its work waits on the answer.
    * It is still at work, so pages show that it waits on them rather than that it stopped. Left out: it does not.
    */

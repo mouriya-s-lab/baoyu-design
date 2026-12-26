@@ -49,6 +49,7 @@ import { pageHostFits, pageHostMatches, pageHostOf, pageHostOpaque, pageHostSour
 import { artifactOfContentHost, checkPageToken, contentOriginOf, verifyPageToken, type PageTokenUse } from '../core/page-token.ts';
 import type { ArtifactRow, HostConfig } from '../core/types.ts';
 import type { ArtifactFolders } from './artifact-folders.ts';
+import type { ChangeWatch } from './change-watch.ts';
 
 export { frameLevelOf, framePeople };
 
@@ -705,9 +706,9 @@ export const MAX_CAPABILITIES_BYTES = 64 * 1024;
 /**
  * The Link's (and the site's MCP's) side of page artifacts: their declared capabilities, kept in `.artifact.json`
  * (which no file push may write). A change reaches the open pages through the core (`capabilitiesChanged`, by
- * `noteChanges`), and, unless the Link made it, the owner's Link (`artifact-changed` with `capabilities`).
+ * `noteChanges`), and the owner's computers (`artifact-changed` with `capabilities`), but not the one that sent it.
  */
-export function pageServices(rooms: { rootOf(id: string): string; folders: ArtifactFolders; frames: FrameEngine }, events: HostEvents, catalog?: Pick<Catalog, 'getArtifact'>): PageServices {
+export function pageServices(rooms: { rootOf(id: string): string; folders: ArtifactFolders; frames: FrameEngine; changes?: Pick<ChangeWatch, 'wrote'> }, events: HostEvents, catalog?: Pick<Catalog, 'getArtifact' | 'noteChange'>): PageServices {
   const markerOf = async (id: string): Promise<Record<string, unknown> | null> => {
     await rooms.folders.ready(id);
     try {
@@ -731,7 +732,7 @@ export function pageServices(rooms: { rootOf(id: string): string; folders: Artif
       const caps = (await markerOf(id))?.capabilities;
       return caps && typeof caps === 'object' && !Array.isArray(caps) ? (caps as Record<string, unknown>) : {};
     },
-    async setCapabilities(id, capabilities, author) {
+    async setCapabilities(id, capabilities, author, from) {
       if (!(await isPage(id))) throw httpError('invalid_argument', `${id} is not a page artifact: only a page declares its capabilities.`);
       const text = JSON.stringify(capabilities);
       if (Buffer.byteLength(text) > MAX_CAPABILITIES_BYTES) throw httpError('too_large', `The capabilities block is over ${MAX_CAPABILITIES_BYTES} bytes.`);
@@ -744,7 +745,9 @@ export function pageServices(rooms: { rootOf(id: string): string; folders: Artif
       await rename(temp, file);
       rooms.frames.noteChanges(id, ['.artifact.json']);
       await rooms.folders.saved(id);
-      if (author !== LINK_AUTHOR) events.emit('artifact-changed', { id, author, capabilities });
+      rooms.changes?.wrote(id, []);
+      await catalog?.noteChange(id);
+      if (author !== LINK_AUTHOR || from !== undefined) events.emit('artifact-changed', { id, author, capabilities, ...(from === undefined ? {} : { from }) });
     },
   };
 }

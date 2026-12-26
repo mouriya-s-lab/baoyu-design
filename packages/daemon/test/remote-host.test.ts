@@ -47,6 +47,8 @@ const ownerKey = sessionKeyOf(caller)!;
 
 async function bootDaemon(): Promise<void> {
   daemon = await startDaemon({ port: 0, quiet: true, shellDir, homeDir: join(shellDir, 'no-home') });
+  // These are about artifacts edited on their site; `replica-*.test.ts` is about local copies.
+  daemon.link.newMode = 'live';
   state = (await readDaemon())!;
 }
 
@@ -236,7 +238,7 @@ test('a comment sent to the agent on the cloud page reaches the owning session, 
   assert.match(got[0]!, /Please make it blue/);
   assert.match(got[0]!, new RegExp(`open-artifacts://artifact/${board}`));
   // Acknowledged on the host; nothing comes twice.
-  await waitFor(async () => (await host.catalog.listOutbox(ada.id, 0, 100)).every((row) => row.ackedAt !== null));
+  await waitFor(async () => (await host.catalog.listOutbox(ada.id, 0, 100)).every((row) => row.ackedAt !== null || row.kind !== 'wake'));
   await new Promise((done) => setTimeout(done, 300));
   assert.deepEqual(await messages(), []);
 });
@@ -259,7 +261,7 @@ test('a request sent on the site is followed there by its id: waiting, taken by 
   const onPage = async (): Promise<string | undefined> => (await host.rooms.typeApi.presence(board)).requests?.find((r) => r.id === requestId)?.state;
 
   // On the owner's computer, in the session's inbox: it waits, and the site goes on saying so.
-  await waitFor(async () => (await host.catalog.listOutbox(ada.id, 0, 100)).every((row) => row.ackedAt !== null));
+  await waitFor(async () => (await host.catalog.listOutbox(ada.id, 0, 100)).every((row) => row.ackedAt !== null || row.kind !== 'wake'));
   await waitFor(() => daemon.inbox.peek(ownerKey).length > 0);
   assert.deepEqual([await onSite(), await inView(), await onPage()], ['waiting', 'waiting', 'waiting']);
 

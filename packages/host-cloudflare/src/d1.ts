@@ -16,7 +16,7 @@
  */
 
 import { MIGRATIONS, migrate, type Migration } from '@openartifactsai/host';
-import type { SqlDriver, SqlStatement, SqlValue } from '@openartifactsai/host';
+import type { SqlDriver, SqlResult, SqlStatement, SqlValue } from '@openartifactsai/host';
 
 /** The most parameters one D1 statement binds. */
 export const D1_MAX_PARAMS = 100;
@@ -118,11 +118,14 @@ export function d1Driver(db: D1Database): D1Driver {
       count(result.meta);
       return { changes: Number(result.meta?.changes ?? 0) };
     },
-    async batch(statements: SqlStatement[]): Promise<void> {
-      if (statements.length === 0) return;
+    async batch(statements: SqlStatement[]): Promise<SqlResult[]> {
+      if (statements.length === 0) return [];
       const prepared = statements.map(({ sql, params }) => prepare(sql, params));
-      const results = await db.batch(prepared);
-      for (const result of results) count(result.meta);
+      const results = await db.batch<Record<string, unknown>>(prepared);
+      return results.map((result) => {
+        count(result.meta);
+        return { changes: Number(result.meta?.changes ?? 0), rows: (result.results ?? []).map((row) => rowOf<SqlResult['rows'][number]>(row)) };
+      });
     },
   };
 }

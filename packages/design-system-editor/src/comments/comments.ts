@@ -84,6 +84,7 @@ export const systemComments = createComments<CommentTarget>({
   agentName: () => useAgent.getState().status.name || uiText('the agent'),
   agentWakesIdle: () => useAgent.getState().status.wakesIdle,
   agentUnowned: () => useAgent.getState().status.unowned,
+  agentSyncedAt: () => useAgent.getState().status.syncedAt,
   noun: uiText('design system'),
   maxThreads: 500,
   // The whole system: written from the "All comments" panel, its card beside the panel.

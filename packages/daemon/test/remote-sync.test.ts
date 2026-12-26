@@ -80,6 +80,8 @@ before(async () => {
     sessionOpener: new SessionOpener({ ...claudeHere, openLink: async (link) => (openedLinks.push(link), true) }),
     appLinks: new AppLinks({ ...claudeHere, ready: () => true, open: async (link) => (openedLinks.push(link), true) }),
   });
+  // These are about artifacts edited on their site; `replica-*.test.ts` is about local copies.
+  daemon.link.newMode = 'live';
   state = (await readDaemon())!;
 });
 
@@ -544,6 +546,26 @@ test('a wake naming a picture of marks brings the picture into the working copy 
   daemon.inbox.take(ownerKey);
 });
 
+/** Whether some computer said that this event is not for it. */
+const passedOver = (id: string): boolean => [...host.skipped.values()].some((ids) => ids.has(id));
+
+/** Runs `check` against a site from before computers could pass events over; what a site offers is asked when its stream connects. */
+async function onOlderSite(check: () => Promise<void>): Promise<void> {
+  const connectAgain = async (): Promise<void> => {
+    const connects = host.connects.length;
+    host.dropStreams();
+    await waitFor(() => host.connects.length > connects && host.streamCount === 1);
+  };
+  host.sync = false;
+  try {
+    await connectAgain();
+    await check();
+  } finally {
+    host.sync = true;
+    await connectAgain();
+  }
+}
+
 test('a wake reaches the owner’s inbox as a page’s does, once, and the stream resumes after the last acknowledged event', async () => {
   const id = await create('Wake card');
   await publish(id);
@@ -583,9 +605,15 @@ test('a wake reaches the owner’s inbox as a page’s does, once, and the strea
   assert.equal(inbox.length, 1);
   assert.match(inbox[0]!.text, /Now green/);
 
-  // An event for an artifact this daemon does not have is acknowledged and dropped.
-  const stray = host.emit({ type: 'wake', artifact: 'art_unknown1', threads: [thread] } as never);
-  await waitFor(() => host.acked.has(stray.id));
+  // An event for an artifact this daemon does not have is left to the person's other computers; an older site has one
+  // list of events for all of them, and it is acknowledged and dropped.
+  const left = host.emit({ type: 'wake', artifact: 'art_unknown1', threads: [thread] } as never);
+  await waitFor(() => passedOver(left.id));
+  assert.equal(host.acked.has(left.id), false);
+  await onOlderSite(async () => {
+    const stray = host.emit({ type: 'wake', artifact: 'art_unknown1', threads: [thread] } as never);
+    await waitFor(() => host.acked.has(stray.id));
+  });
 });
 
 test('a wake an editor sent names them to the agent; a malformed or item-level sender is dropped', async () => {
@@ -709,10 +737,16 @@ test('the site is told where a request it sent stands: taken by the session, don
   await waitFor(() => host.connects.length > connects && host.streamCount === 1);
   await waitFor(() => said().includes('request r_f2 done') && said().includes('request r_f1 done'));
 
-  // One for an artifact that is not published from here went nowhere: the site hears that it failed.
-  const stray = host.emit({ type: 'wake', artifact: 'art_unknown2', requests: [{ id: 'r_stray', text: 'Anyone?' }] } as never);
-  await waitFor(() => host.requestStates.some((s) => s.artifact === 'art_unknown2' && s.id === 'r_stray' && s.state === 'failed'));
-  assert.ok(host.acked.has(stray.id));
+  // One for an artifact that is not published from here may be another computer's: nothing is said of it. For an older
+  // site it went nowhere, and the site hears that it failed.
+  const left = host.emit({ type: 'wake', artifact: 'art_unknown2', requests: [{ id: 'r_left', text: 'Anyone?' }] } as never);
+  await waitFor(() => passedOver(left.id));
+  await onOlderSite(async () => {
+    const stray = host.emit({ type: 'wake', artifact: 'art_unknown2', requests: [{ id: 'r_stray', text: 'Anyone?' }] } as never);
+    await waitFor(() => host.requestStates.some((s) => s.artifact === 'art_unknown2' && s.id === 'r_stray' && s.state === 'failed'));
+    await waitFor(() => host.acked.has(stray.id));
+  });
+  assert.equal(host.requestStates.some((s) => s.id === 'r_left'), false);
 });
 
 test('a site that keeps no request states is told none, and a wake is acknowledged the plain way', async () => {

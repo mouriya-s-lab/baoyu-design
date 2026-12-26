@@ -527,6 +527,47 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    version: 22,
+    name: 'changes and events per computer',
+    // What a computer that keeps its own copies asks for from time to time (`link.changes`):
+    //
+    // - Each artifact's change number, from one counter of the site that only grows (`artifacts.seq`), and when it was
+    //   given. Rows there are numbered in the order they were edited, so no two have the same one.
+    // - What a person's computers are told is gone after its row went, or went to someone else (`artifact_removals`).
+    // - Which outbox rows a computer (an agent token) has had or passed over (`outbox_seen`): news is each computer's own.
+    // - When the owner's computer last synced its copy of an artifact.
+    //
+    // `outbox_kind` finds old news to remove, `outbox_unsent` the rows nobody was sent, without reading a person's whole outbox.
+    statements: [
+      'ALTER TABLE artifacts ADD COLUMN change_seq INTEGER NOT NULL DEFAULT 0',
+      "ALTER TABLE artifacts ADD COLUMN changed_at TEXT NOT NULL DEFAULT ''",
+      `UPDATE artifacts SET change_seq = numbered.n, changed_at = updated_at
+       FROM (SELECT id AS artifact, ROW_NUMBER() OVER (ORDER BY updated_at, id) AS n FROM artifacts) AS numbered WHERE numbered.artifact = artifacts.id`,
+      "INSERT INTO site (key, value) SELECT 'artifacts.seq', CAST(COALESCE(MAX(change_seq), 0) AS TEXT) FROM artifacts",
+      'CREATE INDEX artifacts_changes ON artifacts (owner_user, change_seq)',
+      `CREATE TABLE artifact_removals (
+        owner_user TEXT NOT NULL,
+        artifact_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        change_seq INTEGER NOT NULL,
+        removed_at TEXT NOT NULL,
+        PRIMARY KEY (owner_user, artifact_id)
+      )`,
+      'CREATE INDEX artifact_removals_changes ON artifact_removals (owner_user, change_seq)',
+      'CREATE INDEX artifact_removals_at ON artifact_removals (removed_at)',
+      `CREATE TABLE outbox_seen (
+        token_id TEXT NOT NULL,
+        outbox_id INTEGER NOT NULL,
+        seen_at TEXT NOT NULL,
+        PRIMARY KEY (token_id, outbox_id)
+      )`,
+      'CREATE INDEX outbox_seen_at ON outbox_seen (seen_at)',
+      'CREATE INDEX outbox_kind ON outbox (kind, created_at)',
+      'CREATE INDEX outbox_unsent ON outbox (to_user, id) WHERE delivered_at IS NULL AND acked_at IS NULL',
+      'ALTER TABLE artifact_agents ADD COLUMN synced_at TEXT',
+    ],
+  },
 ];
 
 /** Applies the migrations not yet applied; returns the versions it applied. */

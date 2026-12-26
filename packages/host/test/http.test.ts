@@ -24,7 +24,7 @@ const nullDriver: SqlDriver = {
   all: async () => [],
   get: async () => undefined,
   run: async () => ({ changes: 0 }),
-  batch: async () => undefined,
+  batch: async () => [],
 };
 const config = parseConfig({ OA_SIGNING_KEYS: 'k'.repeat(32) });
 const logs: string[] = [];

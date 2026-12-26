@@ -3,8 +3,8 @@
  * link copies it, and its ⋯ opens it); the switches are on the card's settings page (../CardSettings.tsx).
  *
  * - A snapshot: when it was updated, Update now, an upload's progress, why the last upload failed.
- * - Live: the earlier snapshot link that leads to it, how the sync stands and the changes waiting, Sync now, and a
- *   dashboard's data.
+ * - Live: the earlier snapshot link that leads to it, how the sync stands and the changes waiting, Sync now, how this
+ *   computer works on it (a local copy or live, ./LocalCopy.tsx), and a dashboard's data.
  * - Either, in library folders shared on the site: the first of them ("In the folder X", and how many more).
  */
 
@@ -22,6 +22,7 @@ import { refreshDataHere, setDataPublish } from '../../../actions.ts';
 import { copySiteLink, signInSite, updateShare } from '../../../share-actions.ts';
 import { useShell } from '../../../store.ts';
 import { CopyButton, LayersContext, PanelButton } from '../parts.tsx';
+import { CopySyncLine, WorkOnIt } from './LocalCopy.tsx';
 
 /** An upload under way: how far, as a bar and a sentence. */
 export function ProgressRow({ progress }: { progress: WebShareProgress }) {
@@ -158,6 +159,7 @@ function RedirectedFrom({ card }: { card: ShareSiteView }) {
 /** A live share on a site: how the sync stands, the changes waiting, a dashboard's data. */
 export function LiveContent({ card }: { card: ShareSiteView }) {
   const busy = useShell((state) => state.sharing.busy);
+  const copy = useShell((state) => state.copy.status);
   const detail = card.live;
   const site = card.site.id;
   const host = card.site.url ?? '';
@@ -169,6 +171,16 @@ export function LiveContent({ card }: { card: ShareSiteView }) {
       </section>
     );
   }
+  if (copy?.mode === 'local')
+    return (
+      <section data-share-block="content" data-share-content="live" className="mt-1">
+        <RedirectedFrom card={card} />
+        <FoldersOf card={card} />
+        <CopySyncLine />
+        <WorkOnIt status={copy} />
+        {detail.dataPublish !== null ? <PublishedData host={hostLabel(host)} showError /> : null}
+      </section>
+    );
   const sync = liveSync(card.site, detail);
   const text = syncText(sync, host, ago);
   const syncing = busy === `${site}:update`;
@@ -199,6 +211,7 @@ export function LiveContent({ card }: { card: ShareSiteView }) {
         ) : null}
       </div>
       <p className="mb-0 mt-1 text-note text-fg-muted">{t('pubOpensThere')}</p>
+      {copy ? <WorkOnIt status={copy} /> : null}
       {detail.dataPublish !== null ? <PublishedData host={hostLabel(host)} showError /> : null}
     </section>
   );

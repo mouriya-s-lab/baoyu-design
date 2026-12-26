@@ -49,13 +49,19 @@ export const pageApi: PageApi = {
   duplicate: (id) => unwrap(bridge().library.duplicate(id)),
   importLink: (link) => unwrap(bridge().library.importLink(link)),
   designDefault: async (id, on) => void (await unwrap(bridge().library.designDefault(id, on))),
+  copies: {
+    status: (id) => unwrap(bridge().library.copies.status(id)),
+    sync: (id) => unwrap(bridge().library.copies.sync(id)),
+    mode: (id, mode) => unwrap(bridge().library.copies.mode(id, mode)),
+  },
   saveThumbnail: (id, version, jpeg) => unwrap(bridge().library.saveThumbnail(id, version, new Uint8Array(jpeg))),
   thumbnailUrl: (id, version) => `oa-thumbnail://artifact/${encodeURIComponent(id)}?fit=1&v=${encodeURIComponent(version ?? '')}`,
   // A type's own icon (a template's tile), through the same scheme (`thumbnails.ts`).
   typeIconUrl: (id) => `oa-thumbnail://type/${encodeURIComponent(id)}`,
   events(onEvent, onError) {
     // Every change reloads the list and the folders (`folders/changed` too): the sidebar's pinned folders follow. A
-    // folder's send moving on (`folders/progress`) goes with its data, which the page reads instead.
+    // folder's send moving on (`folders/progress`) and a copy that stands otherwise with its site (`artifacts/sync`) go
+    // with their data, which the page reads instead.
     return bridge().library.onEvent((event) => (event?.type === 'disconnected' ? onError() : onEvent(event)));
   },
   // The library's folders, through the main process too; a refusal is thrown with the daemon's code (`unwrap`).

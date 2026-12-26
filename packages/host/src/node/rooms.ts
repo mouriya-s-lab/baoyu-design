@@ -49,6 +49,7 @@ import { artifactRef } from '../core/plugins/registry.ts';
 import type { SiteTitles } from '../core/titles.ts';
 import { createFrameEngine, PAGE_TYPE, pageTitleOf, type FrameEngine, type PageNetwork, type SiteFrameTypes } from './frames.ts';
 import { isDirectory, localFolders, type ArtifactFolders } from './artifact-folders.ts';
+import { createChangeWatch, type ChangeWatch } from './change-watch.ts';
 import type { NodeSiteTypes } from './site-types.ts';
 
 /** Whether a user's agent is connected over Link right now. The Link layer implements it; the default says never. */
@@ -80,6 +81,8 @@ export interface RoomsOptions {
   idleCloseMs?: number;
   /** `TypeServerOptions.systemSettleMs` (tests). */
   systemSettleMs?: number;
+  /** `ChangeWatchOptions.settleMs` and `lookMs` (tests). */
+  changeWatch?: { settleMs?: number; lookMs?: number };
   /**
    * The frame engine's types and the pages' network (`frames.ts`): `page` artifacts run on the frame core. Absent or
    * null: no page artifact runs here (one domain for both origins, `OA_CONTENT_SAME_SITE`, or a test without them).
@@ -98,6 +101,10 @@ export interface HostRooms {
   rootOf(id: string): string;
   /** Where the artifacts are kept. */
   readonly folders: ArtifactFolders;
+  /** Gives artifacts whose files changed a new change number. Whoever writes an artifact's files tells it. */
+  readonly changes: ChangeWatch;
+  /** Runs `task` while nothing else here writes the artifact's files: not a page or an action, nor another task of this. */
+  exclusive<T>(id: string, task: () => Promise<T>): Promise<T>;
   /**
    * The page address the Shell frames for this principal, `<content origin>/<type>/<page token>/?open_artifacts_shell=<app
    * origin>` (as a daemon's `OpenResult.url`), the same without the parameter (`pageUrl`), and the token. Mints the token.
@@ -188,6 +195,12 @@ export function nodeTitles(rooms: Pick<HostRooms, 'rootOf' | 'internal'> & { fol
   };
 }
 
+/** What hears of the files a Link push or an agent's publish wrote, whose own answer gives the artifact its change number. */
+export const filesWritten = (rooms: { frames?: HostRooms['frames']; changes?: HostRooms['changes'] }) => (id: string, paths: string[]): void => {
+  rooms.frames?.noteChanges(id, paths);
+  rooms.changes?.wrote(id, paths);
+};
+
 /** Starts the embedded type server (on a loopback port for its internal routes) and returns the host's rooms. */
 export async function createRooms(options: RoomsOptions): Promise<HostRooms> {
   const { config, catalog, events } = options;
@@ -202,7 +215,16 @@ export async function createRooms(options: RoomsOptions): Promise<HostRooms> {
   /** The artifacts a page token was made for (what {@link HostRooms.refreshAll} and {@link HostRooms.refreshMany} go through). */
   const opened = new Set<string>();
 
-  const folders = options.folders ?? localFolders(options.dataDir);
+  const kept = options.folders ?? localFolders(options.dataDir);
+  const changes = createChangeWatch({ catalog, dataDir: options.dataDir, rootOf: kept.rootOf, open: () => listOpen(), folderTimes: !kept.clear, log, now, ...options.changeWatch });
+  /** Whoever says that something was written says it to both: the folder is saved, and the artifact gets its number. */
+  const folders: ArtifactFolders = {
+    ...kept,
+    changed(id) {
+      kept.changed(id);
+      changes.changed(id);
+    },
+  };
   /**
    * What an agent did is safe before it is told so. A store that does not answer is not waited for to the end: the
    * action is done, and an agent that was told otherwise would do it again.
@@ -357,11 +379,18 @@ export async function createRooms(options: RoomsOptions): Promise<HostRooms> {
     },
     async touch(id, { author, paths, title: reported }) {
       folders.changed(id);
-      const before = await catalog.getArtifact(id);
-      if (!before) return {};
-      const read = () => titles.read(id, before.type, before.titlePending ? undefined : paths);
-      const proposed = !!author && !paths.length && !titles.writable(before.type);
-      const title = await catalog.touchContent(before, read, { title: reported, proposed });
+      changes.told(id, paths);
+      let title: string | undefined;
+      try {
+        const before = await catalog.getArtifact(id);
+        if (!before) return {};
+        const read = () => titles.read(id, before.type, before.titlePending ? undefined : paths);
+        const proposed = !!author && !paths.length && !titles.writable(before.type);
+        title = await catalog.touchContent(before, read, { title: reported, proposed });
+      } catch (error) {
+        changes.failed(id);
+        throw error;
+      }
       events.emit('artifact-touched', { id, author, paths, ...(title ? { title } : {}) });
       if (plugins?.listens('artifact.changed')) {
         const artifact = await catalog.getArtifact(id);
@@ -436,22 +465,42 @@ export async function createRooms(options: RoomsOptions): Promise<HostRooms> {
     });
   };
 
-  folders.watchOpen(async () => {
+  /** The artifacts open now. */
+  const listOpen = async (): Promise<string[]> => {
     const answer = await internal('list');
     if (!answer.ok) throw new Error(`the type server's list: HTTP ${answer.status}`);
     const { artifacts } = (await answer.json()) as { artifacts: { id: string }[] };
     return [...artifacts.map(({ id }) => id), ...(frames?.openIds() ?? [])];
-  });
+  };
+  folders.watchOpen(listOpen);
   /** A page's request that may write: whatever it did, the folder is looked at once it is answered. */
   const noteWrite = (req: IncomingMessage, res: ServerResponse): void => {
-    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return;
     const id = artifactOfContentHost(config, req.headers.host);
+    if (id) changes.opening(id);
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return;
     if (id) res.once('close', () => folders.changed(id));
   };
+
+  /** The last task of each artifact in {@link HostRooms.exclusive}. */
+  const turns = new Map<string, Promise<unknown>>();
 
   const rooms: HostRooms = {
     rootOf,
     folders,
+    changes,
+    exclusive(id, task) {
+      // The type server keeps turns only for the artifacts it has open.
+      const turn = (turns.get(id) ?? Promise.resolve()).then(() => typeServer.exclusive(id, task));
+      const ended = turn.then(
+        () => undefined,
+        () => undefined,
+      );
+      turns.set(id, ended);
+      void ended.then(() => {
+        if (turns.get(id) === ended) turns.delete(id);
+      });
+      return turn;
+    },
     typeApi,
     internalUrl,
     frames,
@@ -478,6 +527,8 @@ export async function createRooms(options: RoomsOptions): Promise<HostRooms> {
       typeServer.handle(req, res);
     },
     upgrade(req, socket, head) {
+      const id = artifactOfContentHost(config, req.headers.host);
+      if (id) changes.opening(id);
       const route = forFrames(req);
       if (route) {
         frames!.upgrade(req, socket, head).catch(() => socket.destroy());
@@ -584,8 +635,11 @@ export async function createRooms(options: RoomsOptions): Promise<HostRooms> {
 
     async stop() {
       for (const unfollow of following) unfollow();
+      const open = await listOpen().catch(() => []);
       await frames?.stop();
       await typeServer.stop();
+      // They have written what they held.
+      await changes.stop(open);
     },
   };
   const titles = nodeTitles(rooms);

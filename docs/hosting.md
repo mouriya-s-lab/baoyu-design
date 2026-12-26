@@ -620,6 +620,24 @@ The same two steps are available to a signed-in site admin through the API.
 | `POST /api/open-artifacts.admin.users.lookup` | `{"user":"alex@example.com"}` or a full user ID in `user` | `{id, name, email, emailVerified}` for an exact match. The email can be `null`. |
 | `POST /api/open-artifacts.admin.sessions.revoke` | `{"userId":"usr_…"}` with the ID you checked, never an email | `{sessions, tokens}` and a `user.sessions_ended` audit entry. |
 
+## Computers that sync from time to time
+
+A person's computer can keep its own copy of an artifact it published and sync it now and then instead of staying
+connected ([Connecting agents](connecting-agents.md)). On the site you see this of it:
+
+- Between syncs the computer is not connected. The pages of its artifacts say when it last synced, and what people send
+  the agent waits on the site for the next sync.
+- A sync asks once what changed (`GET /api/open-artifacts.link.changes`), then only for the artifacts that did. The
+  answer comes from the catalog alone: no artifact is opened for it.
+- What a computer sends is written whole or not at all: when one of the files was changed on the site meanwhile, none of
+  them is, and the computer joins the two versions first.
+- News of changes is kept for each of a person's computers until that one has taken it, 30 days at most. Nothing is lost
+  with it: a computer that was away longer still finds every artifact that changed. Comments and requests for the agent
+  wait as long as it takes.
+- After you restore the site from a backup, each computer compares all of its artifacts once at its next sync.
+- On a Node host the data folder has a file `watched-artifacts.txt` while the host runs: the artifacts that were open,
+  which it looks at again after a crash for changes it had not recorded yet. It needs no backup.
+
 ## What clients see of your site
 
 A person adds your site in Open Artifacts by its address. Before they sign in, their computer asks the site what it

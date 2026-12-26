@@ -3,7 +3,7 @@
  * stream of `link.events` (`routes.ts`), or a WebSocket where the platform serves one (Cloudflare's hub).
  *
  * Rows go in order after the connection's cursor, each `wake` claimed first (`claimOutbox`), and again on every new
- * connection until `ack` marks them.
+ * connection until this computer acknowledged or passed over them, or another one acted on them (`Catalog.ackOutbox`).
  */
 
 import type { LinkEvent } from '@openartifactsai/protocol';
@@ -19,16 +19,18 @@ const PAGE = 100;
  * it (a site before `outbox.seq` handed its id out again) it starts before that one: rows sent and not acknowledged in
  * between go again, as on any reconnect.
  */
-export async function linkCursorOf(request: Request, catalog: Pick<Catalog, 'firstUnsentOutbox'>, userId: string): Promise<number> {
+export async function linkCursorOf(request: Request, catalog: Pick<Catalog, 'firstUnsentOutbox'>, userId: string, computer?: string): Promise<number> {
   const text = (new URL(request.url).searchParams.get('after') ?? request.headers.get('last-event-id') ?? '').trim();
   const cursor = /^\d{1,15}$/.test(text) ? Number(text) : 0;
-  const unsent = cursor > 0 ? await catalog.firstUnsentOutbox(userId, cursor) : undefined;
+  const unsent = cursor > 0 ? await catalog.firstUnsentOutbox(userId, cursor, computer) : undefined;
   return unsent !== undefined ? unsent - 1 : cursor;
 }
 
 export interface LinkDeliveryOptions {
   catalog: Pick<Catalog, 'listUnsentOutbox' | 'listOutbox' | 'claimOutbox' | 'markOutboxDelivered'>;
   userId: string;
+  /** The computer connected: its agent token's id. It is sent only what it has not had. */
+  computer?: string;
   /** The row id to start after ({@link linkCursorOf}). */
   cursor: number;
   /** Sends one event; false when the connection is gone. */
@@ -59,18 +61,17 @@ export class LinkDelivery {
   }
 
   /**
-   * Sends every row after the cursor, a page at a time, and first any row behind it that was never sent: two messages
-   * queued at once can be written in the other order than their ids, so a connection that already sent the later one
-   * has its cursor past the earlier one when that row arrives. Runs go one after another; settles when this one did.
+   * Sends every row after the cursor, a page at a time, and first any row behind it that was never sent: a wake an MCP
+   * call took and gave back is there. Runs go one after another; settles when this one did.
    */
   pump(): Promise<void> {
-    const { catalog, userId, allowed, settled, log } = this.#options;
+    const { catalog, userId, computer, allowed, settled, log } = this.#options;
     this.#queue = this.#queue
       .then(async () => {
         if (this.#closed || (allowed && !(await allowed()))) return;
-        if (this.#cursor > 0 && !this.#closed) await this.#deliver(await catalog.listUnsentOutbox(userId, this.#cursor, PAGE), false);
+        if (this.#cursor > 0 && !this.#closed) await this.#deliver(await catalog.listUnsentOutbox(userId, this.#cursor, PAGE, computer), false);
         while (!this.#closed) {
-          const rows = await catalog.listOutbox(userId, this.#cursor, PAGE);
+          const rows = await catalog.listOutbox(userId, this.#cursor, PAGE, computer);
           await this.#deliver(rows, true);
           if (rows.length < PAGE) break;
         }

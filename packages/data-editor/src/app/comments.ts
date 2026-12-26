@@ -77,6 +77,7 @@ export const pageComments = createComments<PageAnchor>({
   agentName: () => useAgentActivity.getState().name,
   agentWakesIdle: () => useAgentActivity.getState().wakesIdle,
   agentUnowned: () => useAgentActivity.getState().unowned,
+  agentSyncedAt: () => useAgentActivity.getState().syncedAt,
   viewerName: () => maybeSession()?.viewer.name ?? uiText('You'),
   noun: 'dashboard',
   maxThreads: MAX_THREADS,

@@ -493,7 +493,7 @@ export function TargetCard({ card, enabled, ended }: { card: ShareSiteView; enab
                 </span>
               ) : null}
             </span>
-            <span data-share-summary="" className={cn('block truncate text-note', shared ? (card.target!.locked ? 'text-warning' : 'text-success') : 'text-fg-muted')}>
+            <span data-share-summary="" className={cn('block truncate text-note', shared ? (card.target!.locked || summary.key === 'shareCardConflict' ? 'text-warning' : 'text-success') : 'text-fg-muted')}>
               {said(summary)}
               {!local && card.site.url ? <span className="text-fg-muted"> · {host}</span> : null}
             </span>

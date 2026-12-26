@@ -10,7 +10,7 @@ daemon 有三个工具。用 `tools()`（`tools.list`）拿到它们的定义；
 
 | 工具 | 操作 | 用途 |
 | --- | --- | --- |
-| `Artifact` | `quickstart`、`list`、`publish`、`move`、`read`、`history`、`open`、`call`、`adopt`、`import`、`delete`、`share` | 创建、查找、写入、显示和删除作品，以及复制一份分享到网上的作品或 claude.ai 上分享的设计画布、幻灯片、设计系统或网页（`import`）；`history` 列出版本，`read` 带 `at` 读某个版本留下的文件 |
+| `Artifact` | `quickstart`、`list`、`publish`、`move`、`read`、`history`、`open`、`call`、`adopt`、`import`、`delete`、`share`、`sync` | 创建、查找、写入、显示和删除作品，以及复制一份分享到网上的作品或 claude.ai 上分享的设计画布、幻灯片、设计系统或网页（`import`）；`history` 列出版本，`read` 带 `at` 读某个版本留下的文件；`sync` 让已发布作品的本地副本和站点对齐（[Agent 指南](../agent-guide.zh-CN.md#已发布的作品和它的本地副本sync)） |
 | `ArtifactData` | `get`、`list`、`query`、`set`、`update`、`delete`、`str_replace`、`batch` | 带数据存储的类型（白板、看板、短片）里的文档 |
 | `ArtifactComments` | `read`、`reply`、`resolve`、`reopen`、`wait` | 页面上的评论线程；`thread_id` 可以是 id、唯一前缀或编号（`"#12"`），`read` 给出每个线程的编号 `n` 和消息的 `annotation`（标注，以及 `picture`：作品文件夹里的一张 PNG，在这台电脑上是绝对路径；通过站点的远程 MCP 时是作品文件夹下的路径） |
 
@@ -96,7 +96,7 @@ daemon 会提供只读卡片。请加载工具的 `_meta.ui.resourceUri` 指定�
 | 类别 | 含义 | 操作 |
 | --- | --- | --- |
 | `read` | 只读 | `Artifact` 的 `quickstart`、`list`、`read`、`history`；`ArtifactData` 的 `get`、`list`、`query`；`ArtifactComments` 的 `read`、`wait` |
-| `write` | 写作品自己的目录或存储 | `Artifact` 的 `publish`、`call`、`import`（从复制链接或 claude.ai 链接复制出的新作品）；`ArtifactData` 的其余操作，包括 `delete`（它删除一个文档）；`ArtifactComments` 的 `reply`、`resolve`、`reopen` |
+| `write` | 写作品自己的目录或存储 | `Artifact` 的 `publish`、`call`、`import`（从复制链接或 claude.ai 链接复制出的新作品）、`sync`（把这里的改动送到用户发布作品的站点，并把站点的改动写进文件夹）；`ArtifactData` 的其余操作，包括 `delete`（它删除一个文档）；`ArtifactComments` 的 `reply`、`resolve`、`reopen` |
 | `ui` | 改变人看到的内容 | `Artifact` 的 `open` |
 | `remove` | 删除作品，或从别的会话手里拿走作品 | `Artifact` 的 `delete`、`adopt` |
 | `person` | 报告状态，授权后可更改分享 | `Artifact` 的 `share` |

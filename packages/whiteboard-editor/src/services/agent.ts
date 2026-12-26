@@ -24,6 +24,8 @@ export interface AgentState {
   /** false: an idle agent is not woken; what is sent waits until the person next talks to it. */
   wakesIdle?: boolean;
   unowned?: boolean;
+  /** On a site: when the owner's computer last synced its copy; a request goes with its next sync. */
+  syncedAt?: string;
   /** Where each request sent about this board stands, by its id; left out when the host does not follow requests. */
   requests?: AgentStatus['requests'];
   /** The owner session as its app shows it (title, model, effort), when the host says it. */
@@ -85,10 +87,10 @@ export function watchAgent(): () => void {
     } catch { /* Storage is optional in embedded boards. */ }
     settleAgent();
   };
-  const unavailable = () => publish({ available: false, busy: false, waitingForPerson: undefined, name: 'Agent', wakesIdle: undefined, unowned: undefined, requests: undefined, session: undefined, shows: undefined });
+  const unavailable = () => publish({ available: false, busy: false, waitingForPerson: undefined, name: 'Agent', wakesIdle: undefined, unowned: undefined, syncedAt: undefined, requests: undefined, session: undefined, shows: undefined });
   if (!agent) unavailable();
   const off = watchAgentStatus(agent, status => publish({
-    available: status.available, busy: status.busy, waitingForPerson: status.busy ? status.waitingForPerson : undefined, name: status.name || 'Agent', wakesIdle: status.wakesIdle, unowned: status.unowned, requests: status.requests, session: status.session,
+    available: status.available, busy: status.busy, waitingForPerson: status.busy ? status.waitingForPerson : undefined, name: status.name || 'Agent', wakesIdle: status.wakesIdle, unowned: status.unowned, syncedAt: status.syncedAt, requests: status.requests, session: status.session,
     shows: status.shows, shownBefore: useAgent.getState().shownBefore === undefined ? (status.shows?.n ?? null) : useAgent.getState().shownBefore,
   }), unavailable);
   return () => {

@@ -177,7 +177,7 @@ export function CommentPins({ ctx, slide }: { ctx: StageContext; slide: Slide })
           const point = { x: tip.x / ctx.scale, y: tip.y / ctx.scale };
           if (inPage(point)) void slidesComments.move(id, anchorAt(point), { checked: true });
         }}
-        agent={{ available: agent.available, name: agent.name, wakesIdle: agent.wakesIdle, ...(agent.unowned ? { unowned: true } : {}), ...(agent.session ? { session: agent.session } : {}) }}
+        agent={{ available: agent.available, name: agent.name, wakesIdle: agent.wakesIdle, ...(agent.unowned ? { unowned: true } : {}), ...(agent.syncedAt ? { syncedAt: agent.syncedAt } : {}), ...(agent.session ? { session: agent.session } : {}) }}
         piles={false}
       />
     </div>

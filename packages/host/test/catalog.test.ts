@@ -75,9 +75,9 @@ test('a file saved before a catalog outage can be adopted after the reservation 
   const artifact = await catalog.createArtifact({ type: 'docs', title: 'Initial', ownerUser: await owner() });
   const failing = new Catalog({
     ...driver,
-    async run(sql, params) {
-      if (sql.includes('SET title = ?')) throw new Error('Catalog unavailable');
-      return driver.run(sql, params);
+    async batch(statements) {
+      if (statements.some(({ sql }) => sql.includes('SET title = ?'))) throw new Error('Catalog unavailable');
+      return driver.batch(statements);
     },
   }, { signingKeys: KEYS, now: () => clock });
   await assert.rejects(failing.renameArtifact(artifact, 'Saved', async () => ({ title: 'Saved' })), /Catalog unavailable/);
@@ -546,7 +546,7 @@ test('migration 11 starts outbox ids after the largest one there', async () => {
   try {
     await migrate(old, MIGRATIONS.filter((m) => m.version < 11));
     for (const id of [3, 7]) await old.run("INSERT INTO outbox (id, artifact_id, to_user, kind, payload_json, created_at) VALUES (?, 'art_x', 'usr_x', 'files', 'null', '2026-01-01T00:00:00.000Z')", [id]);
-    assert.deepEqual(await migrate(old), [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]);
+    assert.deepEqual(await migrate(old), MIGRATIONS.filter((m) => m.version >= 11).map((m) => m.version));
     const next = await new Catalog(old, { signingKeys: KEYS }).appendOutbox({ artifactId: 'art_x', toUser: 'usr_x', kind: 'files', payload: null });
     assert.equal(next.id, 8);
   } finally {

@@ -11,10 +11,13 @@ import type { RequestState } from '@openartifactsai/protocol';
 
 /** The events and their payloads. */
 export interface HostEventMap {
-  /** People wrote through a page: `author` is the type server's (`owner`, `guest:<name>`, …), `paths` what changed. */
-  'artifact-touched': { id: string; author: string; paths: string[]; title?: string };
-  /** The artifact's record changed (title, trash, owner, …); `author` is `agent` when a Link made the change. */
-  'artifact-changed': { id: string; author?: string; capabilities?: Record<string, unknown> };
+  /**
+   * People wrote through a page: `author` is the type server's (`owner`, `guest:<name>`, …), `paths` what changed.
+   * `from`: the linked computer (its agent token's id) that sent the change, which is not told of it.
+   */
+  'artifact-touched': { id: string; author: string; paths: string[]; title?: string; from?: string };
+  /** The artifact's record changed (title, trash, owner, …); `author` is `agent` when a Link made the change, `from` as above. */
+  'artifact-changed': { id: string; author?: string; capabilities?: Record<string, unknown>; from?: string };
   /** Who may open the artifact changed (grants, links, general access). */
   'access-changed': { id: string };
   /**

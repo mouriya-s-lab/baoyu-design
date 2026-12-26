@@ -92,7 +92,7 @@ export function watchAgentActivity(agent: AgentCapability | null | undefined): (
   };
   const stopStatus = watchAgentStatus(agent, (status: AgentStatus) => {
     const waitsOnYou = status.available && status.waitingForPerson === true;
-    useWorking.setState({ available: status.available, name: status.name || 'Agent', wakesIdle: status.wakesIdle !== false, unowned: status.unowned === true, waitsOnYou });
+    useWorking.setState({ available: status.available, name: status.name || 'Agent', wakesIdle: status.wakesIdle !== false, unowned: status.unowned === true, syncedAt: status.syncedAt, waitsOnYou });
     atWork = status.available && (status.busy || waitsOnYou);
     if (atWork) clearIdle();
     decide();

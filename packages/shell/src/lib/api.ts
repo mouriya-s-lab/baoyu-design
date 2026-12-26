@@ -7,6 +7,8 @@
 import {
   LIBRARY_ROUTES,
   MEDIA_LIBRARY_ROUTES,
+  REPLICA_EVENT,
+  REPLICA_ROUTES,
   SAMPLE_LIBRARY_ROUTES,
   SEND_LIBRARY_ROUTES,
   SHARES_ROUTES,
@@ -16,6 +18,7 @@ import {
   type AskAttachmentResult,
   type AskRequest,
   type AssignArtifactResult,
+  type ConflictAnswer,
   type FoldersResponse,
   type OpenSessionResult,
   type SessionModelsResult,
@@ -36,6 +39,11 @@ import {
   type ModelsTestRequest,
   type ModelsTestResult,
   type OpenArtifactsErrorCode,
+  type ReplicaMode,
+  type ReplicaSide,
+  type ReplicaStatus,
+  type ReplicaSyncResult,
+  type ReplicaVersionText,
   type RuntimeRestartResult,
   type RuntimeStatus,
   type RuntimeUpdatePolicy,
@@ -248,6 +256,14 @@ export interface LibraryApi {
    * live data goes with it (the panel says so beside Publish); without it the daemon publishes no rows.
    */
   publish(id: string, remote: string, options?: { data?: boolean }): Promise<PublishResult>;
+  /** `GET artifacts.sync?id=`: where this computer's copy of a published artifact stands; `not_found` when it is not published. */
+  syncStatus(id: string): Promise<ReplicaStatus>;
+  /** `POST artifacts.sync`: syncs it now, first settling the conflicts answered. */
+  syncNow(id: string, answers?: ConflictAnswer[]): Promise<ReplicaSyncResult>;
+  /** `POST artifacts.sync.mode`: works on it live, or on a local copy. */
+  syncMode(id: string, mode: ReplicaMode): Promise<ReplicaStatus>;
+  /** `GET artifacts.sync.version`: one version of a conflict's file, as text. */
+  syncVersion(id: string, path: string, side: ReplicaSide): Promise<ReplicaVersionText>;
   /** `POST artifacts.unpublish`: takes it off its site (the folder stays). */
   unpublish(id: string): Promise<{ url: string; id: string; view_url: string }>;
   /**
@@ -541,6 +557,10 @@ export function createLibraryApi(options: LibraryApiOptions = {}): LibraryApi {
     connectWait: (name, ms) => call<ConnectWait>('remotes.add.wait', { body: { name, ms } }),
     publish: (id, remote, options = {}) => call<PublishResult>('artifacts.publish', { body: { id, remote, ...(options.data ? { data: true } : {}) } }),
     unpublish: (id) => call<{ url: string; id: string; view_url: string }>('artifacts.unpublish', { body: { id } }),
+    syncStatus: (id) => call<ReplicaStatus>(REPLICA_ROUTES.status, { query: { id } }),
+    syncNow: (id, answers) => call<ReplicaSyncResult>(REPLICA_ROUTES.sync, { body: { id, ...(answers?.length ? { answers } : {}) } }),
+    syncMode: (id, mode) => call<ReplicaStatus>(REPLICA_ROUTES.mode, { body: { id, mode } }),
+    syncVersion: (id, path, side) => call<ReplicaVersionText>(REPLICA_ROUTES.version, { query: { id, path, side } }),
     dataPublish: (id, patch = {}) => call<DataPublishInfo>('artifacts.data', { body: { id, ...patch } }),
     modelsList: () => call<ModelsListResponse>(SAMPLE_LIBRARY_ROUTES.modelsList),
     modelsSet: (request) => call<unknown>(SAMPLE_LIBRARY_ROUTES.modelsSet, { body: request }),
@@ -615,7 +635,7 @@ export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-const EVENT_TYPES = new Set(['artifacts/changed', 'folders/changed', 'types/changed', 'harness/changed', 'wake/state', 'request/state', 'grant/ask', 'grant/answered', 'sample/used', 'media/used', 'mcp/ask', 'mcp/answered', 'mcp/used', 'webshare/progress', 'webshare/account', 'send/progress', 'send/changed']);
+const EVENT_TYPES = new Set(['artifacts/changed', REPLICA_EVENT, 'folders/changed', 'types/changed', 'harness/changed', 'wake/state', 'request/state', 'grant/ask', 'grant/answered', 'sample/used', 'media/used', 'mcp/ask', 'mcp/answered', 'mcp/used', 'webshare/progress', 'webshare/account', 'send/progress', 'send/changed']);
 
 /** One `data:` line of `/api/open-artifacts.events` → the event, or `null` when it is not one. */
 export function parseLibraryEvent(data: string): LibraryEvent | null {

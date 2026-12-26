@@ -396,7 +396,7 @@ const STALE_REQUEST_MS = 24 * 60 * 60_000;
 const PRESENCE_MS = 2_500;
 /** Above this many kept answers of one daemon, stale ones are dropped (a cloud host serves many artifacts). */
 const PRESENCES_KEPT = 256;
-type Said = { name?: string; wakesIdle?: boolean; unowned?: boolean; running?: boolean; waiting?: number; requests?: ArtifactRequest[]; session?: AgentSessionInfo };
+type Said = { name?: string; wakesIdle?: boolean; unowned?: boolean; syncedAt?: string; running?: boolean; waiting?: number; requests?: ArtifactRequest[]; session?: AgentSessionInfo };
 
 const REQUEST_STATES = new Set<RequestState>(['waiting', 'drafted', 'taken', 'done', 'stopped', 'failed']);
 
@@ -431,6 +431,9 @@ function requestsOf(raw: unknown): ArtifactRequest[] | undefined {
   }
   return out;
 }
+/** When the owner's computer last synced, as a host says it: a time that can be read, else none. */
+const syncTime = (raw: unknown): string | undefined => (typeof raw === 'string' && raw.length <= 40 && Number.isFinite(Date.parse(raw)) ? raw : undefined);
+
 type Presence = { at: number; value: Promise<Said> };
 /** Kept answers per daemon, then per artifact id: two daemons in one process never see each other's word. */
 const presences = new WeakMap<TypeApiLike, Map<string, Presence>>();
@@ -447,6 +450,7 @@ function presenceOf(daemon: TypeApiLike, id: string, now = Date.now()): Promise<
       ...(p.agentName ? { name: p.agentName } : {}),
       ...(typeof p.wakesIdle === 'boolean' ? { wakesIdle: p.wakesIdle } : {}),
       ...(p.presence === 'none' && p.canSend && !p.canSendSession ? { unowned: true } : {}),
+      ...(p.presence === 'offline' && syncTime(p.syncedAt) ? { syncedAt: syncTime(p.syncedAt)! } : {}),
       ...(p.busy === true ? { running: true } : {}),
       ...(typeof p.waiting === 'number' && Number.isInteger(p.waiting) && p.waiting >= 0 ? { waiting: p.waiting } : {}),
       ...(requestsOf(p.requests) ? { requests: requestsOf(p.requests)! } : {}),
@@ -487,6 +491,7 @@ export async function agentStatus(root: string, daemon: TypeApiLike | null, chan
     name: said.name || 'Agent',
     ...(said.wakesIdle === false ? { wakesIdle: false } : {}),
     ...(said.unowned ? { unowned: true } : {}),
+    ...(said.syncedAt ? { syncedAt: said.syncedAt } : {}),
     ...(asking ? { waitingForPerson: true } : {}),
     ...(queued !== undefined ? { queued } : {}),
     ...(requests ? { requests } : {}),

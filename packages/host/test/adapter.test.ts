@@ -12,7 +12,7 @@ import { LINK_MAX_BODY_BYTES } from '../src/core/link/services.ts';
 import { nodeHandler } from '../src/node/adapter.ts';
 import { maxBodyBytesOf } from '../src/node/host.ts';
 
-const nullDriver: SqlDriver = { all: async () => [], get: async () => undefined, run: async () => ({ changes: 0 }), batch: async () => undefined };
+const nullDriver: SqlDriver = { all: async () => [], get: async () => undefined, run: async () => ({ changes: 0 }), batch: async () => [] };
 const config = parseConfig({ OA_SIGNING_KEYS: 'k'.repeat(32) });
 const ctx: BaseCtx = { config, catalog: new Catalog(nullDriver, { signingKeys: config.signingKeys }), now: () => new Date(), log: () => undefined };
 

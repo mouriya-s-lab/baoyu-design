@@ -3,7 +3,7 @@ import type { EmbedSavedState } from '@openartifactsai/harness-kit/embed';
 import type { AgentsAnswer, AgentsRequest, AgentsView } from './agent-apps.ts';
 import type { AppUpdateAction, AppUpdateView } from './app-update.ts';
 import type { ArtifactList, DeleteAnswer, FolderCreateOptions, FolderList, FolderPatch, ImportedArtifact, PageArtifact, PageFolder, SettingsCall } from '@openartifactsai/library-page';
-import type { FolderProgressEvent } from '@openartifactsai/protocol';
+import type { FolderProgressEvent, LibraryEvent, REPLICA_EVENT, ReplicaMode, ReplicaStatus, ReplicaSyncResult } from '@openartifactsai/protocol';
 import type { ChangelogAnswer } from '@openartifactsai/library-page/library';
 import type { ArtifactWindowSnapshot } from './artifact-window.ts';
 import type { InstallOutcome, InstalledAppState, RebuildOptions } from './installed-app-types.ts';
@@ -77,7 +77,10 @@ export type LibraryChange =
   /** Where a folder's send to a site stands (the daemon's Library event stream). */
   | FolderProgressEvent
   /** The send targets changed, or a sign-in to one ended (the same stream). */
-  | SendTargetsEvent;
+  | SendTargetsEvent
+  /** Where the copy of a published artifact stands with its site (the same stream). */
+  | CopyEvent;
+export type CopyEvent = Extract<LibraryEvent, { type: typeof REPLICA_EVENT }>;
 /** The Library event Settings → Send targets reads its list again on. */
 export interface SendTargetsEvent {
   type: 'send/changed';
@@ -283,6 +286,12 @@ export interface DesktopBridge {
     importLink(url: string): Promise<Reply<ImportedArtifact>>;
     /** Makes a design system the person's own default, or (`on: false`) stops it being theirs. */
     designDefault(id: string, on: boolean): Promise<Reply<null>>;
+    /** The copies of published artifacts on this computer: how one stands, a sync now, and where it is worked on. */
+    copies: {
+      status(id: string): Promise<Reply<ReplicaStatus>>;
+      sync(id: string): Promise<Reply<ReplicaSyncResult>>;
+      mode(id: string, mode: ReplicaMode): Promise<Reply<ReplicaStatus>>;
+    };
     /**
      * A new artifact of `type`, filed in the library folder `folderId` when given (the folder the page shows); from
      * its type's start form when `start` is given (the files' bytes with it). `failed`: the files that did not go in.
@@ -380,6 +389,9 @@ export interface DesktopIpc {
   'library:duplicate': DesktopBridge['library']['duplicate'];
   'library:import-link': DesktopBridge['library']['importLink'];
   'library:design-default': DesktopBridge['library']['designDefault'];
+  'library:copies.status': DesktopBridge['library']['copies']['status'];
+  'library:copies.sync': DesktopBridge['library']['copies']['sync'];
+  'library:copies.mode': DesktopBridge['library']['copies']['mode'];
   'library:create': (request: { type: string; title?: string; folderId?: string; start?: DesktopStart }) => ReturnType<DesktopBridge['library']['create']>;
   'library:folders': DesktopBridge['library']['folders']['list'];
   'library:folders.create': DesktopBridge['library']['folders']['create'];

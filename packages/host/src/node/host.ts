@@ -542,6 +542,7 @@ async function assemble(options: StartHostOptions, ground: Ground, log: (line: s
     try {
       const sessions = await catalog.purgeExpiredSessions();
       const codes = await catalog.expireDeviceCodes();
+      await catalog.purgeNews();
       // As the purge route does: forget cached answers, tell the Library (the catalog row went with the folder).
       const purgedIds: string[] = [];
       const trashed = await purgeExpiredTrash(catalog, async (id) => {

@@ -15,6 +15,7 @@ import type { OwnerStatus } from '../owner-access.ts';
 import { agentSessionOf, dataChoice, dataLeftOut, DATA_QUESTION, personOnlyRefusal, saidYes, type AgentSession, type PersonAct, type PluginAct } from '../agent-session.ts';
 import { api, ensureDaemon, readDaemon, restartDaemon } from '../client.ts';
 import { MEDIA_USAGE, mediaCommand } from '../cli-media.ts';
+import { pullCommand, SYNC_USAGE, syncCommand } from '../cli-sync.ts';
 import { SEND_USAGE, sendCommand } from '../cli-send.ts';
 import { harnessProfile, shippedProfilesDir, systemBrowse } from '../harness.ts';
 import { addUserProfile, listProfiles, removeProfile } from '../harness-profiles.ts';
@@ -195,7 +196,10 @@ open-artifacts config set <key> <value> [--project | --local]   set artifactsLoc
                                                      Open Artifacts and the template in artifact metadata),
                                                      share.endpoint (the share service's
                                                      https address), share.enabled (true | false: sharing to the web
-                                                     at all), orca.wakeIdleAgents (auto | on | off: type a line to wake
+                                                     at all), sharing.sync (auto | manual: copies of published
+                                                     artifacts sync by themselves), sharing.syncEvery (0, or 5 to
+                                                     1440: minutes between checks in the background),
+                                                     orca.wakeIdleAgents (auto | on | off: type a line to wake
                                                      an idle agent in an Orca terminal) or orca.wakeLine (that line)
                                                      in your settings.json; --project: in
                                                      this project's .agents/open-artifacts/settings.json (for everyone
@@ -251,10 +255,11 @@ open-artifacts remote add <name> <https://host> [--insecure-http] [--no-browser]
 open-artifacts remote list | status [--json] | remove <name> [--force] [--json]
 open-artifacts remote default <name> | --clear        the remote publish uses when none is named (the first one added)
 open-artifacts remote auto on|off                     publish every new artifact to the default remote by itself
-open-artifacts publish <id|folder> [--remote <name>] [--with-type]   publish an artifact to a cloud remote (its folder
-                                                     keeps syncing; a folder not added yet is added first; --with-type
+open-artifacts publish <id|folder> [--remote <name>] [--with-type]   publish an artifact to a cloud remote (a copy stays
+                                                     here and syncs; a folder not added yet is added first; --with-type
                                                      publishes its type to the site first)
 open-artifacts unpublish <id>                         take it off the host; it is local only again
+${SYNC_USAGE}
 open-artifacts account login [--endpoint <url>] [--no-browser] | logout | status [--json]   sign this computer in to the
                                                      share service (approve in the browser), sign it out, or see who
 open-artifacts share <id|url> [--yes] [--no-copy] [--auto on|off]   share an artifact to the web, read-only, for anyone
@@ -1258,6 +1263,7 @@ async function publish(target: string | undefined): Promise<void> {
     id: string;
     view_url: string;
     remote: string;
+    local_url?: string;
     adopted?: { type: string; title: string; root: string };
     data?: { live: boolean; publish: boolean };
   }>('artifacts.publish', {
@@ -1267,6 +1273,7 @@ async function publish(target: string | undefined): Promise<void> {
   });
   if (answer.adopted) out(`Added ${answer.adopted.root} as ${answer.url} (${answer.adopted.type}, "${answer.adopted.title}").`);
   out(`Published to ${answer.remote}: ${answer.view_url}`);
+  if (answer.local_url) out(`A copy stays on this computer, at ${answer.local_url}: go on working there. It syncs by itself, or with open-artifacts sync ${answer.id}.`);
   const choice = dataChoice({
     live: answer.data?.live === true,
     confirmed: answer.data?.publish === true,
@@ -1738,6 +1745,16 @@ async function ownerAccess(action = 'status'): Promise<void> {
     case 'marketplace':
     case 'marketplaces': {
       const code = await marketplaceCommand(sub, { ...shareIo(), cwd: cwd() }).catch(shareFailed);
+      if (code) ctx.setExitCode(code);
+      return;
+    }
+    case 'sync': {
+      const code = await syncCommand({ ...shareIo(), args: sub === undefined ? argv : [sub, ...argv] }).catch(shareFailed);
+      if (code) ctx.setExitCode(code);
+      return;
+    }
+    case 'pull': {
+      const code = await pullCommand({ ...shareIo(), args: sub === undefined ? argv : [sub, ...argv] }).catch(shareFailed);
       if (code) ctx.setExitCode(code);
       return;
     }

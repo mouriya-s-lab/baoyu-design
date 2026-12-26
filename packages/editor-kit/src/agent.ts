@@ -5,6 +5,7 @@
  */
 
 import { uiFormat, uiLocale, uiText } from './language.ts';
+import { syncedNotice } from './synced.ts';
 import { plainLabels, type MessageLabels } from './messages.ts';
 import type { AgentCapability, AgentSendResult, AgentSessionInfo, AgentStatus, SelectionSnapshot } from '@openartifactsai/runtime';
 
@@ -71,12 +72,13 @@ export interface AgentNotices {
  * How the host took a request, for a toast. `subject` names what the agent
  * checks next ("this design", "this deck", "this board"). `agent` is its
  * status: one that is not woken while it idles (`wakesIdle: false`) gets a
- * queued request on its next turn, which the person starts.
+ * queued request on its next turn, which the person starts; one on a computer
+ * that syncs from time to time (`syncedAt`) gets it at the next sync.
  */
 export function agentResultMessage(
   result: Pick<AgentSendResult, 'status' | 'reason' | 'drafted'>,
   subject: string,
-  agent?: Pick<AgentStatus, 'name' | 'wakesIdle'>,
+  agent?: Pick<AgentStatus, 'name' | 'wakesIdle' | 'syncedAt'>,
   notices?: AgentNotices,
 ): AgentResultMessage {
   switch (result.status) {
@@ -85,6 +87,7 @@ export function agentResultMessage(
         ? { title: notices?.drafted(agent?.name) ?? draftedText(agent?.name).sent }
         : { title: notices?.delivered ?? uiText('Sent to the agent') };
     case 'queued':
+      if (agent?.syncedAt) return syncedNotice(agent.syncedAt);
       if (agent?.wakesIdle === false) {
         if (notices) return notices.waiting(agent.name);
         const name = agent.name || uiText('The agent');

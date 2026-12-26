@@ -112,8 +112,8 @@ export async function buildDashboard(): Promise<boolean> {
     const result = await askAgent({ title: selection.label, request: buildPrompt(state.form, files), selection });
     if (result.status === 'failed' || result.drafted) sayAgentResult(result);
     if (result.status === 'failed') return false;
-    const { name, wakesIdle } = useAgentActivity.getState();
-    useEmptyPage.setState({ sent: { status: result.status, summary, agent: name, wakesIdle } });
+    const { name, wakesIdle, syncedAt } = useAgentActivity.getState();
+    useEmptyPage.setState({ sent: { status: result.status, summary, agent: name, wakesIdle, ...(syncedAt ? { syncedAt } : {}) } });
     return true;
   } finally {
     useEmptyPage.setState({ sending: false });

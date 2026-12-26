@@ -8,6 +8,7 @@ import { create } from 'zustand';
 import type { ArtifactDetail, ArtifactUsageSummary, ArtifactView, ChromeExportItem, ChromeReport, DeviceCapability, DeviceConsentUnit, GrantAskEvent, GrantsListResponse, MediaListResponse, ModelsListResponse, SampleUsedEvent, ShareFacts, ShareView, SharesView, ShellBoot, SiteProbe, SiteSignInStart, SyncMode, WebShareAccountView, WebShareFacts, WebShareSignInStart, WebShareStatusView } from '@openartifactsai/protocol';
 import type { StartNote } from '../home/start-note.ts';
 import type { DataPublishInfo } from '../lib/api.ts';
+import { EMPTY_COPY, type LocalCopyState } from '../lib/local-copy.ts';
 import type { CloudInfo, ConnectStart, RemoteInfo } from '../lib/publish.ts';
 import type { FailureAction } from '../lib/share-targets.ts';
 import type { DeviceAnswer, DeviceRow } from './device-permission.ts';
@@ -213,6 +214,8 @@ export interface ShellState {
   publish: PublishState;
   webShare: WebShareState;
   sharing: SharingState;
+  /** This computer's copy of a published artifact, and what the person decides about it (`copy-actions.ts`). */
+  copy: LocalCopyState;
   /** The Export page's "Send to": its targets, forms and sends, kept while the panel is closed (`send.ts`). */
   send: SendState;
   /** The "Ask agent" pane is open. */
@@ -304,6 +307,8 @@ export interface ShellActions {
   patchPublish(patch: Partial<PublishState>): void;
   patchWebShare(patch: Partial<WebShareState>): void;
   patchSharing(patch: Partial<SharingState>): void;
+  /** Changes the copy's state by one of `lib/local-copy.ts`'s steps. */
+  updateCopy(step: (copy: LocalCopyState) => LocalCopyState): void;
   /** Changes "Send to" by one of `send.ts`'s steps. */
   updateSend(step: (send: SendState) => SendState): void;
   setAskOpen(open: boolean, options?: { byPerson?: boolean }): void;
@@ -359,6 +364,7 @@ export const useShell = create<ShellState & ShellActions>()((set, get) => ({
   publish: EMPTY_PUBLISH,
   webShare: EMPTY_WEB_SHARE,
   sharing: EMPTY_SHARING,
+  copy: EMPTY_COPY,
   send: EMPTY_SEND,
   askOpen: false,
   askByPerson: false,
@@ -385,7 +391,7 @@ export const useShell = create<ShellState & ShellActions>()((set, get) => ({
       boot, bootError: error, canRetry, bootGen: state.bootGen + 1,
       pageReady: !boot?.pending && (!boot?.page || !!boot.empty || !!boot.problem),
       // Another artifact's targets, forms and sends are not this one's.
-      ...(state.boot && state.boot.id !== boot?.id && { send: EMPTY_SEND, titleEdit: null }),
+      ...(state.boot && state.boot.id !== boot?.id && { send: EMPTY_SEND, titleEdit: null, copy: EMPTY_COPY }),
       report: {}, rememberedChrome: boot && (boot.pending || (boot.page && !boot.empty && !boot.problem)) ? restoreSlots(boot.id) : {},
     };
   }),
@@ -446,6 +452,10 @@ export const useShell = create<ShellState & ShellActions>()((set, get) => ({
   patchPublish: (patch) => set((state) => ({ publish: { ...state.publish, ...patch } })),
   patchWebShare: (patch) => set((state) => ({ webShare: { ...state.webShare, ...patch } })),
   patchSharing: (patch) => set((state) => ({ sharing: { ...state.sharing, ...patch } })),
+  updateCopy: (step) => set((state) => {
+    const copy = step(state.copy);
+    return copy === state.copy ? {} : { copy };
+  }),
   updateSend: (step) => set((state) => {
     const send = step(state.send);
     return send === state.send ? {} : { send };

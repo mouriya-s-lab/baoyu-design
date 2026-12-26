@@ -501,6 +501,20 @@ OA_GROUP_FOLDERS='{"plugin:teams:design":"fld_0123456789","oidc:corp:/sales":"fl
 | `POST /api/open-artifacts.admin.users.lookup` | `{"user":"alex@example.com"}`，也可以在 `user` 中传入完整用户 ID | 精确匹配后返回 `{id, name, email, emailVerified}`。邮箱可以是 `null`。 |
 | `POST /api/open-artifacts.admin.sessions.revoke` | `{"userId":"usr_…"}`，只接受核对过的用户 ID，不能用邮箱 | 返回 `{sessions, tokens}`，并写入 `user.sessions_ended` 审计记录。 |
 
+## 隔一段时间同步一次的电脑
+
+一个人的电脑可以为自己发布的作品保留一份本地副本，隔一段时间同步一次，而不必一直连着
+（[连接 agent](connecting-agents.zh-CN.md)）。在站点上会看到：
+
+- 两次同步之间，这台电脑显示为未连接。作品页面会说明它上次同步的时间，大家发给 agent 的内容留在站点上，等下次同步时取走。
+- 每次同步先问一次有哪些变化（`GET /api/open-artifacts.link.changes`），再只读取变过的作品。这个回答只查目录数据库，不会为此打开任何作品。
+- 电脑发来的一批文件要么全部写入，要么都不写：只要其中一个文件在站点上也改过，这一批就都不写，由电脑先合并两边的版本。
+- 变化通知按电脑分别保留，直到那台电脑取走，最多保留 30 天。过期不会丢内容：离开更久的电脑仍能找到所有变过的作品。
+  评论和发给 agent 的请求会一直等着。
+- 从备份恢复站点后，每台电脑在下次同步时会把自己的作品全部比对一遍。
+- Node 站点运行时，数据目录里有一个 `watched-artifacts.txt`，记录打开过的作品。站点意外退出后重新启动时，
+  会检查这些作品有没有还没记下的改动。这个文件不需要备份。
+
 ## 客户端看到的你的站点
 
 用户按地址把你的站点添加到 Open Artifacts。还没登录时，他们的电脑先到应用源上的 `GET /.well-known/open-artifacts` 问站点提供什么，分享面板按回答显示。主机根据自己的设置生成这份回答，不用手写：

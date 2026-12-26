@@ -46,8 +46,9 @@ export function useAgentBadge(): AgentBadge {
   const name = useAgent((state) => state.name);
   const wakesIdle = useAgent((state) => state.wakesIdle);
   const unowned = useAgent((state) => state.unowned);
+  const syncedAt = useAgent((state) => state.syncedAt);
   const session = useAgent((state) => state.session);
-  return useMemo(() => ({ available, name, wakesIdle, ...(unowned ? { unowned: true } : {}), ...(session ? { session } : {}) }), [available, name, wakesIdle, unowned, session]);
+  return useMemo(() => ({ available, name, wakesIdle, ...(unowned ? { unowned: true } : {}), ...(syncedAt ? { syncedAt } : {}), ...(session ? { session } : {}) }), [available, name, wakesIdle, unowned, syncedAt, session]);
 }
 
 /** The zoom bar on the board (px from its top left): pins there move to the edge's tab. */

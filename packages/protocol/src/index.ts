@@ -72,6 +72,7 @@ export * from './wake.ts';
 export * from './annotation.ts';
 export * from './ask-attachments.ts';
 export * from './link.ts';
+export * from './replica.ts';
 export * from './share.ts';
 export * from './sites.ts';
 export * from './claude-link.ts';

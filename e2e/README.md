@@ -624,8 +624,19 @@ line has them). `lib/fake-agent-bin.mjs` runs it as a program and appends its ar
 **A published artifact while its site is idle or away** (`host-offline.test.mjs`, Chrome only; `lib/linked-site.mjs`)
 
 - The real Node host behind a relay that lists the Link requests and can be cut, and a real daemon the owner links in Chrome. The daemon looks at published folders every 250 ms.
-- A published whiteboard nobody touches: no Link request in 8 s (32 looks at the folder). A note written on the site then comes home, and a note file written in the folder shows on the site's open page.
+- A published whiteboard, edited on the site (`sync --live`), nobody touches: no Link request in 8 s (32 looks at the folder). A note written on the site then comes home, and a note file written in the folder shows on the site's open page.
 - A published doc, the relay cut: the local page opens, and words typed there with the mouse and keyboard are saved in the folder. The relay mended: the site's version is back in the folder, the typed words are under `_agent/conflicts/doc/tabs/`, and `open-artifacts wait` tells the session that the edit is not on the site.
+
+**Local copies of published artifacts, on two computers** (`host-local-copies.test.mjs` with the Node host, `cloudflare-local-copies.test.mjs` with `wrangler dev`; Chrome only; the cases are in `lib/local-copies.mjs`)
+
+- Two real daemons of one person, both linked in Chrome, and the site behind a relay that lists the Link requests, counts the open event streams, can be cut and can lose one answer.
+- A published deck left alone: no request and no stream. An edit in the folder stays on the computer until `open-artifacts sync` sends it, and one request then says that nothing is new.
+- Both computers edit different slides, and different fields of `deck.json`, while the site is away: `sync` says it is offline with two changes waiting; after each has synced, both folders have all edits.
+- The same words changed on both: the second `sync` sends nothing and lists the conflict; answered with both kept, the deck opens in Chrome from that computer and on the site with both slides.
+- An edit made on the site's page and a comment for the agent come with the next sync; `open-artifacts wait` gets the comment once, and the agent's reply reaches the site.
+- The answer to a push is lost, the daemon is killed and the slide is edited again before it starts: the next sync leaves no conflict and both sides have the last words.
+- `--live`: one event stream opens and an edit in the folder shows on the site's page by itself. `--local`: the stream closes and the site is asked nothing again.
+- `sharing.sync` set to `auto`: an edit goes to the site by itself once the folder is quiet, and reaches the other computer when the artifact's page is opened there.
 
 **Cloud host** (`host.test.mjs`, Chrome only)
 
@@ -2000,6 +2011,10 @@ suite becomes a source and the first dialog has none.
 
 - The entry is given as a path relative to the build's working directory. The route it adds answers with the version from `open-artifacts:build`; the product's health check still answers through the product's handler.
 - The rooms test Worker of the same build does not hold the entry.
+
+**Cloudflare: a linked computer** (`cloudflare-link.test.mjs`, no browser; `wrangler dev`)
+
+- Two computers of one person sync from time to time against the real Worker: `link.changes` names what changed, an atomic push is written whole or refused whole, one computer's acknowledgement or `skip` leaves the other's news, and a sync with nothing new stays at a fixed number of D1 queries.
 
 **Cloudflare: an artifact's object goes quiet** (`cloudflare-idle.test.mjs`, no browser; `wrangler dev` with `OA_DEBUG_STATS=1`)
 

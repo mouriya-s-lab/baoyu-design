@@ -8,12 +8,18 @@
  * artifacts the token's user owns (decision 14): any other artifact, and a trashed one, is `not_found`.
  *
  * `events` is a server-sent-event stream: while it is open the user's Link counts as online (presence). It first
- * sends the user's unacknowledged outbox rows after `?after=` (or `Last-Event-ID`), then each new row as it is
+ * sends the outbox rows this computer has not had after `?after=` (or `Last-Event-ID`), then each new row as it is
  * written. Rows are sent to every open stream of the user (two computers each get every event) and again on every
- * new connection until `ack` marks them. A wake row is first claimed (`claimOutbox`), so one an MCP call took is not
+ * new connection until `ack` marks them: for all computers what one acts on, for the asking one what is news to each.
+ * `ack` with `skip` passes over rows of artifacts the computer does not have. A wake row is first claimed (`claimOutbox`), so one an MCP call took is not
  * sent, and one a stream sent is no MCP call's. The delivery itself is `delivery.ts`; where the platform serves the same
  * events over a WebSocket too (`services.eventSocket`), it does so before this route and `hello` says
  * `features.eventSocket`.
+ *
+ * `changes` is for a computer that keeps its own copies and holds no stream open: the artifacts changed since it asked
+ * last and the events it has not had, from the catalog alone (`changes.ts`). `files` takes `atomic` for it (all or
+ * nothing) and `by`: with either, the change is told to the person's other computers, as the person's or the agent's. A
+ * request with neither (an older daemon's) is told to nobody.
  *
  * `import` takes a new id, or the id of an artifact the same person unpublished (in their trash): that one is
  * replaced, its folder, sharing, links, guests and pins gone. Any other id in use is a `conflict`.
@@ -37,8 +43,9 @@ import { accountCapsOf, siteNameOf } from '../app/discovery.ts';
 import { changeShare, SHARE_BODY_BYTES, shareViewOf, type ShareCtx } from '../app/share.ts';
 import { emitEvent, eventBase, guards } from '../plugins/hooks.ts';
 import { linkDeviceRoutes, linkUserOf, type DeviceRateLimit } from './device.ts';
+import { linkChangesOf } from './changes.ts';
 import { LinkDelivery, linkCursorOf } from './delivery.ts';
-import { LINK_AUTHOR } from './outbox.ts';
+import { LINK_AUTHOR, LINK_PERSON } from './outbox.ts';
 import { linkFolderRoutes } from './folders.ts';
 import { linkTypeRoutes } from './types-routes.ts';
 import { LINK_JSON_BYTES, LINK_MAX_BODY_BYTES, LINK_MAX_FILE_BYTES, LINK_MAX_WRITES, LINK_SCOPE, LINK_SHARE_SCOPE, type LinkServices } from './services.ts';
@@ -112,7 +119,19 @@ function writesOf(value: unknown): LinkWrite[] {
     if (!isRecord(write) || typeof write.path !== 'string' || !write.path) throw invalid(`writes[${index}].path is required.`);
     if (write.content !== null && typeof write.content !== 'string') throw invalid(`writes[${index}].content is base64 text, or null to delete.`);
     if (write.if_match !== undefined && write.if_match !== null && typeof write.if_match !== 'string') throw invalid(`writes[${index}].if_match is an etag, null, or left out.`);
-    return { path: write.path, content: write.content, ...(write.if_match !== undefined ? { if_match: write.if_match } : {}) };
+    if (write.by !== undefined && write.by !== 'person' && write.by !== 'agent') throw invalid(`writes[${index}].by is "person", "agent", or left out.`);
+    return { path: write.path, content: write.content, ...(write.if_match !== undefined ? { if_match: write.if_match } : {}), ...(write.by !== undefined ? { by: write.by } : {}) };
+  });
+}
+
+/** Event ids as a computer sends them (`ids`, `skip`). */
+function eventIdsOf(value: unknown): number[] {
+  if (!Array.isArray(value)) throw invalid('The body is {ids: ["<event id>", …], skip?: ["<event id>", …]}.');
+  if (value.length > LINK_MAX_WRITES) throw httpError('too_large', `At most ${LINK_MAX_WRITES} ids per request.`);
+  return value.map((sent) => {
+    const id = typeof sent === 'string' && /^\d{1,15}$/.test(sent) ? Number(sent) : typeof sent === 'number' && Number.isSafeInteger(sent) ? sent : NaN;
+    if (!(id > 0)) throw invalid('Each id is an event id from link.events or link.changes.');
+    return id;
   });
 }
 
@@ -135,6 +154,7 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
       const features: NonNullable<LinkHello['features']> = {
         requests: 1,
         agents: 1,
+        sync: 1,
         ...(services.pages ? { pages: 1 as const } : {}),
         ...(services.siteTypes ? { types: 1 as const } : {}),
         ...(services.share ? { share: 1 as const, folders: 1 as const } : {}),
@@ -268,7 +288,8 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
     route(LINK_ROUTES.manifest),
     withAgent<C>(async (request, ctx, agent) => {
       const artifact = await ownedArtifact(ctx, agent, new URL(request.url).searchParams.get('id'));
-      const manifest: LinkManifest = { id: artifact.id, title: artifact.title, files: await services.files.manifest(artifact.id) };
+      // The number is the row's, read before the files: they hold at least what it stands for.
+      const manifest: LinkManifest = { id: artifact.id, title: artifact.title, files: await services.files.manifest(artifact.id), ...(artifact.change !== undefined ? { change: artifact.change } : {}) };
       return json(manifest);
     }),
   );
@@ -293,17 +314,24 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
       const body = await bodyWithId(request, LINK_MAX_BODY_BYTES);
       const artifact = await ownedArtifact(ctx, agent, body.id);
       const writes = writesOf(body.writes);
-      const results = await services.files.write(artifact.id, writes, LINK_AUTHOR);
+      if (body.atomic !== undefined && typeof body.atomic !== 'boolean') throw invalid('atomic is true, or left out.');
+      const atomic = body.atomic === true;
+      const results = await services.files.write(artifact.id, writes, LINK_AUTHOR, { atomic });
+      if (atomic && results.some((result) => 'conflict' in result)) return json({ results, refused: true } satisfies LinkFilesResult);
       const paths = results.filter((result) => !('conflict' in result)).map((result) => result.path);
-      let title: string | undefined;
-      if (paths.length > 0) {
-        // A push of the file the type reads its title from renames the artifact; the answer says so.
-        title = await ctx.catalog.touchContent(artifact, () => services.contentTitle(artifact.id, artifact.type, artifact.titlePending ? undefined : paths));
-        services.events.emit('artifact-touched', { id: artifact.id, author: LINK_AUTHOR, paths, ...(title ? { title } : {}) });
-        emitEvent(ctx, 'artifact.changed', { ...eventBase(title ? { ...artifact, title } : artifact, agent), changes: { files: paths, ...(title ? { title } : {}) } });
-      }
-      const answer: LinkFilesResult = { results, ...(title ? { title } : {}) };
-      return json(answer);
+      if (paths.length === 0) return json({ results } satisfies LinkFilesResult);
+      // A push of the file the type reads its title from renames the artifact; the answer says so.
+      const { title, change } = await ctx.catalog.touchWritten(artifact, () => services.contentTitle(artifact.id, artifact.type, artifact.titlePending ? undefined : paths));
+      const told = { id: artifact.id, ...(title ? { title } : {}) };
+      if (atomic || writes.some((write) => write.by !== undefined)) {
+        // Told to the person's other computers, each change as whose it is.
+        const persons = new Set(writes.filter((write) => write.by === 'person').map((write) => write.path));
+        for (const [author, whose] of [[LINK_PERSON, paths.filter((path) => persons.has(path))], [LINK_AUTHOR, paths.filter((path) => !persons.has(path))]] as const) {
+          if (whose.length) services.events.emit('artifact-touched', { ...told, author, paths: whose, from: agent.id });
+        }
+      } else services.events.emit('artifact-touched', { ...told, author: LINK_AUTHOR, paths });
+      emitEvent(ctx, 'artifact.changed', { ...eventBase(title ? { ...artifact, title } : artifact, agent), changes: { files: paths, ...(title ? { title } : {}) } });
+      return json({ results, ...(title ? { title } : {}), ...(change ? { change } : {}) } satisfies LinkFilesResult);
     }),
   );
 
@@ -315,7 +343,7 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
       const artifact = await ownedArtifact(ctx, agent, body.id);
       if (!services.pages) throw httpError('unsupported', 'This host runs no page artifacts.', { status: 400 });
       if (!isRecord(body.capabilities)) throw invalid('capabilities is an object (the `.artifact.json` block).');
-      await services.pages.setCapabilities(artifact.id, body.capabilities, LINK_AUTHOR);
+      await services.pages.setCapabilities(artifact.id, body.capabilities, LINK_AUTHOR, agent.id);
       return json({});
     }),
   );
@@ -409,19 +437,22 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
     linkFolderRoutes<C>(router, withAgent<C>, shareCtx, needShareScope);
   }
 
+  router.get(
+    route(LINK_ROUTES.changes),
+    withAgent<C>(async (request, ctx, agent) => {
+      const query = new URL(request.url).searchParams;
+      return json(await linkChangesOf(ctx.catalog, { userId: agent.user.id, computer: agent.id, since: query.get('since'), after: query.get('after'), now: ctx.now() }));
+    }),
+  );
+
   router.post(
     route(LINK_ROUTES.ack),
     withAgent<C>(async (request, ctx, agent) => {
       const body = await readJson<unknown>(request, LINK_JSON_BYTES);
-      if (!isRecord(body) || !Array.isArray(body.ids)) throw invalid('The body is {ids: ["<event id>", …]}.');
-      if (body.ids.length > LINK_MAX_WRITES) throw httpError('too_large', `At most ${LINK_MAX_WRITES} ids per request.`);
-      const ids: number[] = [];
-      for (const value of body.ids) {
-        const id = typeof value === 'string' && /^\d{1,15}$/.test(value) ? Number(value) : typeof value === 'number' && Number.isSafeInteger(value) ? value : NaN;
-        if (!(id > 0)) throw invalid('Each id is an event id from link.events.');
-        ids.push(id);
-      }
-      await ctx.catalog.ackOutbox(agent.user.id, ids, { follows: body.follows === true });
+      if (!isRecord(body)) throw invalid('The body is {ids: ["<event id>", …], skip?: ["<event id>", …]}.');
+      const ids = eventIdsOf(body.ids);
+      const skip = body.skip === undefined ? [] : eventIdsOf(body.skip);
+      await ctx.catalog.ackOutbox(agent.user.id, ids, { follows: body.follows === true, computer: agent.id, skip });
       return json({});
     }),
   );
@@ -450,7 +481,7 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
     route(LINK_ROUTES.agents),
     withAgent<C>(async (request, ctx, agent) => {
       const body = await readJson<unknown>(request, LINK_JSON_BYTES);
-      if (!isRecord(body) || !Array.isArray(body.agents)) throw invalid('The body is {agents: [{artifact, name, wakesIdle, unowned?, opens?, newIn?}, …]}.');
+      if (!isRecord(body) || !Array.isArray(body.agents)) throw invalid('The body is {agents: [{artifact, name, wakesIdle, unowned?, opens?, newIn?, copy?}, …]}.');
       if (body.agents.length > LINK_MAX_WRITES) throw httpError('too_large', `At most ${LINK_MAX_WRITES} agents per request.`);
       // Shown on pages as they are: one line, no control characters.
       const line = (said: unknown, field: string): string => {
@@ -458,13 +489,13 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
         if (!text || text.length > LINK_AGENT_NAME_MAX) throw invalid(`${field} is 1 to ${LINK_AGENT_NAME_MAX} characters.`);
         return text;
       };
-      const agents: Array<ArtifactAgent & { artifactId: string }> = [];
+      const agents: Array<Omit<ArtifactAgent, 'syncedAt'> & { artifactId: string; copy: boolean }> = [];
       for (const value of body.agents) {
         if (!isRecord(value) || typeof value.artifact !== 'string' || !ARTIFACT_ID.test(value.artifact)) throw invalid('Each agent names its artifact by id.');
         const name = line(value.name, 'name');
         if (typeof value.wakesIdle !== 'boolean') throw invalid('wakesIdle is true or false.');
-        for (const field of ['unowned', 'opens'] as const) if (value[field] !== undefined && typeof value[field] !== 'boolean') throw invalid(`${field} is true or false.`);
-        agents.push({ artifactId: value.artifact, name, wakesIdle: value.wakesIdle, unowned: value.unowned === true, opens: value.opens === true, newIn: value.newIn === undefined ? null : line(value.newIn, 'newIn') });
+        for (const field of ['unowned', 'opens', 'copy'] as const) if (value[field] !== undefined && typeof value[field] !== 'boolean') throw invalid(`${field} is true or false.`);
+        agents.push({ artifactId: value.artifact, name, wakesIdle: value.wakesIdle, unowned: value.unowned === true, opens: value.opens === true, newIn: value.newIn === undefined ? null : line(value.newIn, 'newIn'), copy: value.copy === true });
       }
       // Other people's artifacts are left alone (the catalog checks the owner).
       const artifacts = await ctx.catalog.reportAgents(agent.user.id, agents);
@@ -477,7 +508,7 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
     route(LINK_ROUTES.events),
     withAgent<C>(async (request, ctx, agent) => {
       const userId = agent.user.id;
-      const cursor = await linkCursorOf(request, ctx.catalog, userId);
+      const cursor = await linkCursorOf(request, ctx.catalog, userId, agent.id);
       const encoder = new TextEncoder();
       let closed = false;
       let off: (() => void) | null = null;
@@ -516,6 +547,7 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
           const rows = (delivery = new LinkDelivery({
             catalog: ctx.catalog,
             userId,
+            computer: agent.id,
             cursor,
             send: (event) => send(`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`),
             log: (line) => ctx.log(line),

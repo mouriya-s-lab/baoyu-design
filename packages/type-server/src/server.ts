@@ -697,6 +697,11 @@ export interface TypeServer {
   /** Who holds each page connection of artifact `id` now, one entry per connection (none when it is not open). */
   viewers(id: string): Viewer[];
   /**
+   * Runs `task` in its turn among what the pages and actions of artifact `id` do to its files: none of them checks or
+   * writes one meanwhile. At once when it is not open. For a host that writes the files itself.
+   */
+  exclusive<T>(id: string, task: () => Promise<T>): Promise<T>;
+  /**
    * The agent's presence for artifact `id` (or every artifact) changed at the host (`daemon.presence`): forgets the
    * kept answer and tells the open pages. A host in `watch: 'events'` mode calls it, having no status timer.
    */
@@ -1196,6 +1201,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
       status.name !== was.name ||
       status.wakesIdle !== was.wakesIdle ||
       status.unowned !== was.unowned ||
+      status.syncedAt !== was.syncedAt ||
       status.waitingForPerson !== was.waitingForPerson ||
       status.queued !== was.queued ||
       requestsKey(status.requests) !== requestsKey(was.requests) ||
@@ -3546,6 +3552,10 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
     },
     viewers(id) {
       return [...(byId.get(id)?.clients.values() ?? [])].map((client) => client.viewer);
+    },
+    exclusive(id, task) {
+      const open = byId.get(id);
+      return open ? open.run(task) : task();
     },
     agentChanged(id) {
       if (daemon) forgetPresence(daemon, id);

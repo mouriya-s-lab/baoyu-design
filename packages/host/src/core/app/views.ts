@@ -244,7 +244,8 @@ export async function cloudAgent(
   }
   const mcp = recentMcpToken(live, ctx.now());
   if (mcp) return { state: 'mcp', name: mcp.label || DEFAULT_AGENT_NAME };
-  if (computer) return { state: 'offline', name };
+  // It keeps its own copy and syncs it from time to time: when it last did.
+  if (computer) return { state: 'offline', name, ...(said?.syncedAt ? { syncedAt: said.syncedAt } : {}) };
   return { state: 'none', name: DEFAULT_AGENT_NAME };
 }
 

@@ -319,6 +319,9 @@ describe('a collapsed card’s line', () => {
     assert.equal(cardSummary(card(site('official'), { target: snapshotTarget('official', { state: 'working' }) })).key, 'shareCardWorking');
     assert.equal(cardSummary(card(site('official'), { target: snapshotTarget('official', { state: 'failed' }) })).key, 'shareCardFailed');
     assert.equal(cardSummary(card(site('team'), { target: liveTarget('team') })).key, 'shareCardLive');
+    // A local copy whose sync waits for a choice: the daemon says failed, with the code `conflict`.
+    assert.equal(cardSummary(card(site('team'), { target: liveTarget('team', { state: 'failed', error: { code: 'conflict', message: 'It waits for a choice.' } }) })).key, 'shareCardConflict');
+    assert.equal(cardSummary(card(site('team'), { target: liveTarget('team', { state: 'failed', error: { code: 'unreachable', message: 'No answer.' } }) })).key, 'shareCardFailed');
     assert.equal(cardSummary(card(site('team'), { target: liveTarget('team', { shared: false }) })).key, 'syncOnly');
     assert.equal(cardSummary(card(site('team'), { target: liveTarget('team', { shared: null }) })).key, 'shareUnknown');
     const closed = network({ lan: true, links: { viewer: { on: false } }, guests: [{ id: 'g', active: false }] as ShareView['guests'] });
@@ -493,7 +496,7 @@ describe('a site that offers both ways', () => {
 });
 
 describe('turning a share into the other way', () => {
-  it('to live: the original, the redirect, and who can open it', () => {
+  it('to live: the folder stays as a copy, the redirect, and who can open it', () => {
     const text = convertText({ from: 'snapshot', to: 'live', url: 'https://s.example/a/abc' }, 'Official');
     assert.equal(text.title, 'convertLiveTitle');
     assert.equal(text.ok, 'convertLiveOk');

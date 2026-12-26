@@ -2,7 +2,7 @@
  * The shapes the library page reads: what a host's routes answer with once they have asked the daemon's Library API
  * (shape.ts makes them). No Node or DOM code here, so both a host's server and the page can import it.
  */
-import type { ArtifactDesignDefault, ArtifactRole, FolderLimits, FolderMovePreview, FolderMovePreviewSite, FolderView, ManifestGallery, ManifestI18n, ManifestInput, ManifestTemplate, OwnerStatus, TypeScope } from '@openartifactsai/protocol';
+import type { ArtifactDesignDefault, ArtifactRole, FolderLimits, FolderMovePreview, FolderMovePreviewSite, FolderView, ManifestGallery, ManifestI18n, ManifestInput, ManifestTemplate, OwnerStatus, ReplicaMode, TypeScope } from '@openartifactsai/protocol';
 
 /** Whether version `a` is later than version `b` (`x.y.z`, a prerelease coming before its release). */
 export function isNewer(a: string, b: string): boolean {
@@ -76,6 +76,11 @@ export interface PageArtifact {
    * out or null: not shared there (or a host that cannot).
    */
   webShare?: { url: string; manage: string } | null;
+  /**
+   * Published to a live site: its address there, and how this computer works with it (`local`: a copy of its own that
+   * syncs with the site; `live`: on the site). Left out: not published.
+   */
+  published?: { site: string; url: string; mode: ReplicaMode };
   /** The `updatedAt` its saved thumbnail was taken at; null when it has none. */
   thumbnail: string | null;
   /** Its thumbnail is one the person chose: the host does not take a picture of its page. */

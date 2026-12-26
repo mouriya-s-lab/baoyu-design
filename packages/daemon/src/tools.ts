@@ -67,6 +67,9 @@ import {
   type DataWrite,
   type OpenArtifactsSettings,
   type PublishFile,
+  type ReplicaMode,
+  type ReplicaStatus,
+  type ReplicaSyncResult,
   type ReservedAction,
   type SessionRef,
   type ShareRequest,
@@ -124,6 +127,8 @@ import { AVAILABLE_MAX, availableFields, type AvailableEntry, type EntryLookup, 
 import { chosenTemplateNote, lastUsedByType, promptTypes, quickstartCandidates } from './template-discovery.ts';
 import { AUTHORING_GUIDE_URL, authoringGuide } from './template-authoring.ts';
 import { mcpPublishCheck } from './page-mcp.ts';
+import { conflictAnswersOf, conflictNext, conflictWords, localCopyNote, modeText, syncFix, syncText, syncUnsettled } from './replica-text.ts';
+import type { Replicas } from './replica/types.ts';
 import { isPageType, isTemplateType, siteRefusal, skillBody, typeLocation, type ListedType, type TypeInfo, type TypeRegistry } from './types.ts';
 import {
   baseRefusal,
@@ -468,7 +473,7 @@ function outsideNote(root: string): string {
 }
 
 function autoNote(host: string | null): string {
-  return `This artifact is being published to ${host ?? 'the default site'} by itself, in the background: view_url is this computer's address until that finishes, then its web address (a later result's view_url, or Artifact {action: "read"}). Nothing for you to do.`;
+  return `This artifact is being published to ${host ?? 'the default site'} by itself, in the background: view_url is this computer's address. Once it is there, Artifact {action: "read"} gives its web address, the one for other people, as cloud.view_url. Nothing for you to do.`;
 }
 
 /** One library folder as `Artifact list {scope: "folders"}` gives it: `path` is its names from the top, as `library_folder`'s. */
@@ -620,6 +625,10 @@ export interface ToolsOptions {
    * so its pages show the agent at work for the rest of the turn).
    */
   touched?: (caller: SessionRef, id: string) => void;
+  /** The local copies of published artifacts (`replica/`). */
+  replicas?: Pick<Replicas, 'isLocal' | 'status' | 'sync' | 'setMode'>;
+  /** Changes how a published artifact is worked on, as the daemon's own route does. Default: `replicas.setMode`. */
+  setReplicaMode?: (id: string, mode: ReplicaMode) => Promise<ReplicaStatus>;
   /**
    * Records an explicit `ArtifactComments {action: "reply", url, thread_id: "ask_…", text}` answer on an Ask/page
    * request of `id` in the request ledger; returns the matched request id, or `null` when `threadId` is not a request.
@@ -941,6 +950,9 @@ export class Tools {
         return this.importShared(args, caller);
       case 'share':
         return this.share(args, caller);
+      case 'sync':
+        this.allow(caller, 'modify', 'Artifact sync');
+        return this.sync(args);
       case 'delete': {
         const record = this.o.store.require(args.url);
         this.allow(caller, 'remove', 'Artifact delete');
@@ -2075,9 +2087,10 @@ export class Tools {
     const titled = type?.titleFrom && isPageType(type) && plan.some(({ clean }) => clean === parseTitleFrom(type.titleFrom!)?.file) ? contentTitle(directory ?? new WorkspaceDirectory(record.root), type.titleFrom) : undefined;
     this.o.store.update(record.id, { agentSeenAt: now(), ...fromContent(record, titled) });
     if (record.remote || record.autoPublish === 'pending') this.o.link?.wrote(record);
-    const offline = this.o.link?.offlineNote(record) ?? null;
+    const offline = this.local(record) ? null : (this.o.link?.offlineNote(record) ?? null);
     const auto = this.o.link?.autoPending?.(record) === true ? autoNote(this.o.link?.autoTarget?.() ?? null) : null;
-    const notes = [...(changed.length ? [changedNote(changed.length)] : []), ...(offline ? [offline] : []), ...(auto ? [auto] : [])];
+    const waits = this.conflictNote(record);
+    const notes = [...(changed.length ? [changedNote(changed.length)] : []), ...(offline ? [offline] : []), ...(waits ? [waits] : []), ...(auto ? [auto] : [])];
     const result: ToolCallResult = {
       url: artifactUrl(record.id),
       written,
@@ -2222,7 +2235,7 @@ export class Tools {
       url: artifactUrl(record.id),
       owner: owner ? sessionKeyOf(owner) : null,
       view_url: this.o.viewUrl(record.id),
-      ...(remote ? { cloud: { remote: remote.name, host: remote.host, view_url: remote.url, syncedAt: remote.syncedAt, ...offlineOf(this.o.link, record) } } : {}),
+      ...(remote ? { cloud: this.cloudOf(record, remote) } : {}),
       type_url: typeUrl(record.type),
       // Where the type comes from; a restricted one's title is its publisher's, and so may be what its page wrote (the
       // notice: the type's, then the page content's, in the one field).
@@ -2439,6 +2452,91 @@ export class Tools {
     };
   }
 
+  /** Whether the artifact is published and worked on in its local copy (`replica/`). */
+  private local(record: ArtifactRecord): boolean {
+    return !!record.remote && this.o.replicas?.isLocal(record) === true;
+  }
+
+  /** `cloud` in a result: the site a published artifact is on, its address there and how this computer works with it. */
+  private cloudOf(record: ArtifactRecord, remote: NonNullable<ArtifactRecord['remote']>): Record<string, unknown> {
+    const base = { remote: remote.name, host: remote.host, view_url: remote.url, syncedAt: remote.syncedAt };
+    if (!this.local(record)) return { ...base, ...offlineOf(this.o.link, record) };
+    const status = this.o.replicas!.status(record.id);
+    return { ...base, ...(status ? { syncedAt: status.syncedAt, state: status.state, changes: status.changes } : {}), mode: 'local', note: localCopyNote(status, remote.host) };
+  }
+
+  /** While a local copy's sync waits for answers: a note that says so on a write. */
+  private conflictNote(record: ArtifactRecord): string | null {
+    const status = this.local(record) ? this.o.replicas!.status(record.id) : null;
+    if (status?.state !== 'conflict') return null;
+    return `Not sent to ${status.siteName}: the artifact's sync waits for answers. Artifact {action: "sync", url} lists its conflicts.`;
+  }
+
+  /** `sync {url, answers?, mode?}`: joins the local copy with its site now, first settling conflicts and changing the mode. */
+  private async sync(args: ArtifactArgs): Promise<ToolCallResult> {
+    const record = this.o.store.require(args.url);
+    const { replicas } = this.o;
+    if (!record.remote || !replicas) {
+      throw new OpenArtifactsError('invalid_argument', 'This artifact is not published to a site: it is only on this computer, and there is nothing to sync.', {
+        fix: 'To publish it, open its Share panel for the person: Artifact {action: "open", url, panel: "share"}.',
+      });
+    }
+    if (args.mode !== undefined && args.mode !== 'local' && args.mode !== 'live') throw new OpenArtifactsError('invalid_argument', 'mode is local or live.');
+    const answers = conflictAnswersOf(args.answers);
+    const turns = args.mode !== undefined && args.mode !== (replicas.isLocal(record) ? 'local' : 'live');
+    let result: ReplicaSyncResult | null = null;
+    // A change of mode syncs by itself; answers come before it, as it is refused while a conflict waits.
+    if (!turns || answers.length) result = await replicas.sync(record.id, { reason: 'asked', ...(answers.length ? { answers } : {}) });
+    let turned = false;
+    if (turns && (!result || !syncUnsettled(result.status))) {
+      try {
+        const status = await (this.o.setReplicaMode ?? replicas.setMode.bind(replicas))(record.id, args.mode!);
+        result = { ...(result ?? { sent: [], received: [], merged: [], delivered: 0 }), status };
+        turned = true;
+      } catch (error) {
+        const status = (error as OpenArtifactsError)?.code === 'conflict' ? replicas.status(record.id) : null;
+        if (status?.state !== 'conflict') throw error;
+        result = { status, sent: [], received: [], merged: [], delivered: 0 };
+      }
+    }
+    return this.syncResult(record.id, result!, { turned, kept: turns && !turned });
+  }
+
+  /** What `sync` answers. `turned`: the mode changed; `kept`: it was asked to and did not. */
+  private syncResult(id: string, result: ReplicaSyncResult, mode: { turned: boolean; kept: boolean }): ToolCallResult {
+    const { status } = result;
+    const record = this.o.store.require(id);
+    const did = mode.turned && !result.sent.length && !result.received.length && !result.merged.length ? [] : [syncText(result)];
+    const summary = [...did, ...(mode.turned ? [modeText(status)] : []), ...(mode.kept ? [`It is still ${status.mode === 'local' ? 'worked on here' : `edited on ${status.siteName}`}: the change waits for the sync to go through.`] : [])].join(' ');
+    const fix = syncFix(status);
+    return {
+      url: artifactUrl(id),
+      view_url: this.o.viewUrl(id),
+      ...(record.remote ? { cloud: this.cloudOf(record, record.remote) } : {}),
+      summary,
+      ...(result.sent.length ? { sent: result.sent } : {}),
+      ...(result.received.length ? { received: result.received } : {}),
+      ...(result.merged.length ? { merged: result.merged } : {}),
+      ...(result.delivered ? { delivered: result.delivered } : {}),
+      ...(status.state === 'conflict'
+        ? {
+            root: record.root,
+            conflicts: status.conflicts.map((conflict) => ({
+              path: conflict.path,
+              ...(conflict.label ? { label: conflict.label } : {}),
+              kind: conflict.kind,
+              what: conflictWords(conflict, status.siteName),
+              ...(conflict.fields?.length ? { fields: conflict.fields } : {}),
+              files: conflict.files,
+              offers: conflict.offers,
+            })),
+            next: conflictNext(id),
+          }
+        : {}),
+      ...(fix ? { error: { code: status.error?.code ?? status.state, message: summary, fix } } : {}),
+    };
+  }
+
   /**
    * Reports LAN sharing. Delegated requests can open a single invitation or stop network sharing.
    */
@@ -2477,6 +2575,14 @@ export class Tools {
       this.o.log(`audit: published ${record.id} to ${name}, asked by the agent's Artifact share (the person lets the agent publish to ${name})`);
     }
     if (record.remote) {
+      if (this.local(record)) {
+        return {
+          url: artifactUrl(record.id),
+          view_url: this.o.viewUrl(record.id),
+          cloud: this.cloudOf(record, record.remote),
+          note: `Published to ${record.remote.host}: people open it at cloud.view_url, as its owner shares it there. A whole copy stays on this computer, at view_url: keep working in the folder. The Share panel shows access.`,
+        };
+      }
       return {
         url: artifactUrl(record.id),
         view_url: record.remote.url,
@@ -2513,17 +2619,19 @@ export class Tools {
     const type = this.o.types.get(record.type, record.owner?.workspace ?? undefined);
     if (!type) throw new OpenArtifactsError('type_missing', `The type ${record.type} is not installed.`);
     if (!type.entry || type.entry.kind === 'static' || !type.entry.actions) throw missing ?? new OpenArtifactsError('unsupported', `${type.id} has no actions.`);
-    // A published artifact's comments, db, Docs and Sheets live on its host: those actions run there.
-    const forward = !!this.o.link?.forwards(record, type, name);
+    // The comments, db, Docs and Sheets of an artifact edited on its host live there: those actions run there. One
+    // with a local copy is like an artifact that is not published.
+    const local = this.local(record);
+    const forward = !local && !!this.o.link?.forwards(record, type, name);
     // A remote type's server is another computer: a path on this one is never sent there (checked before the page
     // opens there, so a refused call reaches it not at all).
     const location = typeLocation(type);
     if (location.remote && !forward) {
-      const local = localPathIn(args, 'args', record.root);
-      if (local) {
+      const here = localPathIn(args, 'args', record.root);
+      if (here) {
         throw new OpenArtifactsError(
           'unsupported',
-          `${type.title || type.id} runs on another computer (${location.origin}): ${name} cannot take ${local.at}, a path on this computer (${local.path}). Paths here are not sent to other computers.`,
+          `${type.title || type.id} runs on another computer (${location.origin}): ${name} cannot take ${here.at}, a path on this computer (${here.path}). Paths here are not sent to other computers.`,
           { fix: 'Pass the content itself (as data or text in the arguments) instead of a file path. To bring a file in, use a type that runs on this computer.' },
         );
       }
@@ -2539,7 +2647,7 @@ export class Tools {
       }
     }
     // A render (snapshot, Docs export) runs here on the working copy, brought up to date with the host first.
-    const fresh = !forward && this.o.link?.renders(record, type, name) ? await this.o.link.freshen(record, type) : null;
+    const fresh = !forward && !local && this.o.link?.renders(record, type, name) ? await this.o.link.freshen(record, type) : null;
     const behind = fresh?.note ?? null;
     if (fresh?.reload && this.o.reopenPage) await this.o.reopenPage(record);
     else if (!forward) await this.o.openPage(record);
@@ -2574,6 +2682,8 @@ export class Tools {
         this.o.taskStarted?.({ record, type, task: result.task, action: name, effect, caller });
       }
       if (own && caller && effect === 'write') this.o.ownership?.wrote(record.id, caller);
+      // Written into the copy here: its sync hears of it as of a file the tools wrote.
+      if (local && effect === 'write') this.o.link?.wrote(record);
       return result;
     } catch (error) {
       // A local data conflict reports the precondition state before any batch write.
@@ -2815,7 +2925,7 @@ export class Tools {
     if (!type) throw new OpenArtifactsError('type_missing', `The type ${record.type} is not installed.`);
     const location = typeLocation(type);
     if (location.remote) throw new SendFailure('unsupported', `${type.title || type.id} runs on another computer (${location.origin}): its documents are not sent from here.`);
-    if (this.o.link?.forwards(record, type, 'export')) throw new SendFailure('unsupported', 'This artifact is kept on its site: it is not sent from here.');
+    if (!this.local(record) && this.o.link?.forwards(record, type, 'export')) throw new SendFailure('unsupported', 'This artifact is kept on its site: it is not sent from here.');
     const found = (await this.knownActions(type, true))?.find((action) => action.name === 'export');
     const props = (found?.schema?.properties ?? {}) as Record<string, { enum?: unknown } | undefined>;
     const listed = props.format?.enum;

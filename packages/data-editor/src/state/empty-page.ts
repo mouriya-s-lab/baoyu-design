@@ -21,6 +21,8 @@ export interface BuildSent {
   agent: string;
   /** false: an idle agent is not woken; it gets the request on its next turn. */
   wakesIdle: boolean;
+  /** On a site: when the owner's computer last synced its copy; the request goes with its next sync. */
+  syncedAt?: string;
 }
 
 /**

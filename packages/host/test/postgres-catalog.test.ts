@@ -18,7 +18,7 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 const hooks = new URL('./postgres-hooks.ts', import.meta.url).href;
 const testEnv = new URL('../../../scripts/test-env.mjs', import.meta.url).href;
 const SQLITE_ONLY = ['migrations are idempotent and recorded', 'no secret is stored in clear', 'a folder read as JSON .*'];
-const ON_PGLITE = ['catalog', 'catalog-folders', 'app-folders-share', 'admin-audit', 'link-routes', 'mcp-events', 'mcp-oauth', 'mcp-webhooks', 'plugins-kv'].map((name) => `${name}.test.ts`);
+const ON_PGLITE = ['catalog', 'catalog-folders', 'app-folders-share', 'admin-audit', 'link-routes', 'link-sync', 'mcp-events', 'mcp-oauth', 'mcp-webhooks', 'plugins-kv'].map((name) => `${name}.test.ts`);
 
 /** Every test file that opens a catalog, itself or through a fixture. */
 const all = (): string[] => readdirSync(here).filter((name) => name.endsWith('.test.ts') && /from '(\.\.\/src\/node\/sqlite|\.\/(app|auth|link|mcp)-fixture)\.ts'/.test(readFileSync(join(here, name), 'utf8')));
@@ -41,7 +41,7 @@ async function passes(files: string[], atLeast: number, env: Record<string, stri
   assert.equal(count('pass'), count('tests'));
 }
 
-test('the catalog, its folders, tokens, events and audit log work on Postgres (PGlite)', () => passes(ON_PGLITE, 110));
+test('the catalog, its folders, tokens, events and audit log work on Postgres (PGlite)', () => passes(ON_PGLITE, 129));
 
 const server = process.env.OA_TEST_DATABASE_URL;
 test('every test with a catalog passes on a real Postgres', { skip: !server && 'OA_TEST_DATABASE_URL names no server' }, () => passes(all(), 600, { OA_TEST_DATABASE_URL: server! }));

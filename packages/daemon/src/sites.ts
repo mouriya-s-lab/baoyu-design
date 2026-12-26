@@ -838,6 +838,8 @@ export class SiteRegistry {
       sites: entries.map((entry) => this.view(entry, { entries, counts, defaultId })),
       defaultSite: defaultId,
       autoShare: sharing.autoShare,
+      sync: sharing.sync,
+      syncEvery: sharing.syncEvery,
       ...(this.o.link.presetProblem ? { presetProblem: this.o.link.presetProblem } : {}),
     };
   }

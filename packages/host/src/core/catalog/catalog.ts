@@ -113,6 +113,26 @@ const EPOCH_KEY = 'epoch';
 const ACCESS_GENERATION_KEY = 'plugins.access_generation';
 /** The last outbox id handed out (migration 11); ids never come back, even after their rows are deleted. */
 const OUTBOX_SEQ_KEY = 'outbox.seq';
+/** The last change number handed out (migration 22, which sets it): one counter for all of the site's artifacts. */
+const CHANGE_SEQ_KEY = 'artifacts.seq';
+/** The largest change number among the removals no longer kept: a computer that asks from below it may have missed one. */
+const CHANGE_FORGOTTEN_KEY = 'artifacts.forgotten';
+/**
+ * The number a transaction has just taken, read inside it. The counter is raised and the number written in one
+ * transaction, always: transactions that raise it commit in its order, so whoever read a number has every lower one too.
+ */
+const taken = (key: string): string => `(SELECT CAST(value AS INTEGER) FROM site WHERE key = '${key}')`;
+const CHANGE_TAKEN = taken(CHANGE_SEQ_KEY);
+/** The outbox kinds that are news for each of a person's computers. Every other kind is for one of them to act on. */
+const NEWS_KINDS = "('artifact', 'files')";
+/** The outbox kinds nobody needs after {@link NEWS_KEPT_MS}: news, and what was only worth doing at once. */
+const PASSING_KINDS = "('agent-session', 'artifact', 'files')";
+/** How long news waits for a computer that does not come, ms. */
+const NEWS_KEPT_MS = 30 * 24 * 60 * 60_000;
+/** How long a person's computers are told of an artifact that is gone, ms. One that asks after that is told to look at all it has. */
+const REMOVALS_KEPT_MS = 180 * 24 * 60 * 60_000;
+/** Which of the ids in a JSON array: any number of them in one parameter (D1 binds 100). */
+const IDS_LISTED = '(SELECT CAST(value AS INTEGER) FROM json_each(?))';
 /** The `site` key of the site's default design system (migration 20): an artifact id. */
 export const SITE_DESIGN_SYSTEM_KEY = 'design.default';
 
@@ -137,6 +157,7 @@ interface ArtifactAgentRow {
   unowned: number;
   opens: number;
   new_in: string | null;
+  synced_at?: string | null;
 }
 
 /** Which agent has an artifact on its owner's computer ({@link Catalog.agentOf}). */
@@ -151,9 +172,33 @@ export interface ArtifactAgent {
   opens: boolean;
   /** The app the computer can open with a new session for the artifact. */
   newIn: string | null;
+  /** The computer keeps its own copy: when it last synced it, ISO. */
+  syncedAt?: string;
 }
 
-const toArtifactAgent = (row: ArtifactAgentRow): ArtifactAgent => ({ name: row.name, wakesIdle: Number(row.wakes_idle) === 1, unowned: Number(row.unowned) === 1, opens: Number(row.opens) === 1, newIn: row.new_in });
+const toArtifactAgent = (row: ArtifactAgentRow): ArtifactAgent => ({
+  name: row.name,
+  wakesIdle: Number(row.wakes_idle) === 1,
+  unowned: Number(row.unowned) === 1,
+  opens: Number(row.opens) === 1,
+  newIn: row.new_in,
+  ...(row.synced_at ? { syncedAt: row.synced_at } : {}),
+});
+
+/** One artifact of a person's that changed ({@link Catalog.listChanges}). */
+export interface ArtifactChange {
+  id: string;
+  change: number;
+  title: string;
+  /** In the trash, deleted, or someone else's now. */
+  removed: boolean;
+}
+
+/** The number a write gave an artifact, and the one it had just before when that is known. */
+export interface ChangeStep {
+  from?: number;
+  to: number;
+}
 
 /** Who to match grants against: a user's id, verified email and groups. */
 export interface GrantSubjectQuery {
@@ -213,6 +258,7 @@ interface ArtifactDbRow {
   title_source: string | null;
   title_pending: string | null;
   title_until: string | null;
+  change_seq: number;
   owner_user: string;
   workspace_id: string | null;
   general_access: string;
@@ -345,6 +391,8 @@ const toArtifact = (r: ArtifactDbRow): ArtifactRow => ({
   ...(r.title_version ? { titleVersion: Number(r.title_version) } : {}),
   ...(r.title_source ? { titleSource: r.title_source } : {}),
   ...(r.title_pending && r.title_until ? { titlePending: { title: r.title_pending, until: r.title_until } } : {}),
+  // Absent only on a catalog older than change numbers.
+  ...(r.change_seq === undefined ? {} : { change: Number(r.change_seq) }),
   ownerUser: r.owner_user,
   workspaceId: r.workspace_id,
   generalAccess: (['restricted', 'link', 'public'].includes(r.general_access) ? r.general_access : 'restricted') as GeneralAccess,
@@ -462,6 +510,34 @@ function normalizeSubject(kind: GrantSubjectKind, subject: string): string {
 /** The statement that invalidates an artifact's page tokens. */
 function bump(artifactId: string): SqlStatement {
   return { sql: 'UPDATE artifacts SET grants_version = grants_version + 1 WHERE id = ?', params: [artifactId] };
+}
+
+/** Raises the counter `key`, while `where` holds (when given). {@link taken} is the number, in the same transaction. */
+function take(key: string, where?: { sql: string; params: SqlValue[] }): SqlStatement {
+  return { sql: `UPDATE site SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = '${key}'${where ? ` AND ${where.sql}` : ''}`, params: where?.params ?? [] };
+}
+
+/** Takes a change number for artifact `id`, when there is one. */
+const takeChange = (id: string): SqlStatement => take(CHANGE_SEQ_KEY, { sql: 'EXISTS (SELECT 1 FROM artifacts WHERE id = ?)', params: [id] });
+
+/** Tells the person who has artifact `id` now that it is gone, with the change number just taken. `but`: not them. */
+function removal(id: string, at: string, but?: string): SqlStatement {
+  return {
+    sql: `INSERT INTO artifact_removals (owner_user, artifact_id, title, change_seq, removed_at)
+          SELECT owner_user, id, title, ${CHANGE_TAKEN}, ? FROM artifacts WHERE id = ?${but === undefined ? '' : ' AND owner_user <> ?'}
+          ON CONFLICT (owner_user, artifact_id) DO UPDATE SET title = excluded.title, change_seq = excluded.change_seq, removed_at = excluded.removed_at`,
+    params: [at, id, ...(but === undefined ? [] : [but])],
+  };
+}
+
+/** The outbox rows computer `computer` (an agent token's id) still has to be told: none it had or passed over, and no news from before it was linked that another one had. */
+function unheard(computer: string | undefined): { sql: string; params: SqlValue[] } {
+  if (computer === undefined) return { sql: '', params: [] };
+  return {
+    sql: ` AND NOT EXISTS (SELECT 1 FROM outbox_seen s WHERE s.token_id = ? AND s.outbox_id = outbox.id)
+           AND (kind NOT IN ${NEWS_KINDS} OR delivered_at IS NULL OR created_at >= (SELECT t.created_at FROM agent_tokens t WHERE t.id = ?))`,
+    params: [computer, computer],
+  };
 }
 
 /** SQL `IN (?, ?, …)` placeholders. */
@@ -877,23 +953,30 @@ export class Catalog {
     const id = input.id ?? newArtifactId(this.#now());
     if (!ARTIFACT_ID.test(id)) throw httpError('invalid_argument', `Not an artifact id: ${id}`);
     const now = this.#iso();
-    await this.driver.run(
-      'INSERT INTO artifacts (id, type, type_release, title, owner_user, workspace_id, general_access, settings_json, grants_version, created_at, updated_at, title_source, title_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)',
-      [
-        id,
-        input.type,
-        input.typeRelease ?? null,
-        input.title,
-        input.ownerUser,
-        input.workspaceId ?? null,
-        input.generalAccess ?? 'restricted',
-        JSON.stringify({ ...DEFAULT_ARTIFACT_SETTINGS, ...input.settings }),
-        now,
-        now,
-        input.titleSource ?? null,
-        input.titleSource !== undefined ? 1 : 0,
-      ],
-    );
+    await this.driver.batch([
+      take(CHANGE_SEQ_KEY),
+      {
+        sql: `INSERT INTO artifacts (id, type, type_release, title, owner_user, workspace_id, general_access, settings_json, grants_version, created_at, updated_at, title_source, title_version, change_seq, changed_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ${CHANGE_TAKEN}, ?)`,
+        params: [
+          id,
+          input.type,
+          input.typeRelease ?? null,
+          input.title,
+          input.ownerUser,
+          input.workspaceId ?? null,
+          input.generalAccess ?? 'restricted',
+          JSON.stringify({ ...DEFAULT_ARTIFACT_SETTINGS, ...input.settings }),
+          now,
+          now,
+          input.titleSource ?? null,
+          input.titleSource !== undefined ? 1 : 0,
+          now,
+        ],
+      },
+      // Published again under the id it had.
+      { sql: 'DELETE FROM artifact_removals WHERE owner_user = ? AND artifact_id = ?', params: [input.ownerUser, id] },
+    ]);
     return (await this.getArtifact(id))!;
   }
 
@@ -1069,6 +1152,65 @@ export class Catalog {
     return new Set(rows.map((row) => row.id));
   }
 
+  // -------------------------------------------------------------------------
+  // Change numbers
+  //
+  // Each artifact has the number of its last change, from one counter of the site that only grows (`artifacts.seq`).
+  // A computer that keeps copies asks which of its person's artifacts have a larger one than it saw (`listChanges`) and
+  // looks at those alone. So everything that may make an artifact's files or title differ gives a new number, and gives
+  // it after the write: whoever then reads the files has at least what the number stands for. A write of files the
+  // catalog is not otherwise told of (comments, uploads, documents) is reported with `noteChange`.
+
+  /**
+   * Changes the artifact's row with `set` (of its columns) and gives it a new change number, in one transaction, while
+   * `where` holds. `from`: the number it was read with, answered as {@link ChangeStep.from} only when nothing came
+   * between. Undefined when nothing was changed.
+   */
+  async #change(id: string, set: { sql: string; params: SqlValue[] }, where: { sql: string; params: SqlValue[] } = { sql: '', params: [] }, from?: number): Promise<ChangeStep | undefined> {
+    const sets = `${set.sql ? `${set.sql}, ` : ''}change_seq = ${CHANGE_TAKEN}, changed_at = ?`;
+    const guard = `id = ?${where.sql ? ` AND ${where.sql}` : ''}`;
+    const params = [...set.params, this.#iso(), id, ...where.params];
+    const results = await this.driver.batch([
+      take(CHANGE_SEQ_KEY, { sql: `EXISTS (SELECT 1 FROM artifacts WHERE ${guard})`, params: [id, ...where.params] }),
+      ...(from !== undefined ? [{ sql: `UPDATE artifacts SET ${sets} WHERE ${guard} AND change_seq = ? RETURNING change_seq`, params: [...params, from] }] : []),
+      // Not a second time when the statement before this one did it.
+      { sql: `UPDATE artifacts SET ${sets} WHERE ${guard} AND change_seq <> ${CHANGE_TAKEN} RETURNING change_seq`, params },
+    ]);
+    const at = results.findIndex((result) => result.rows.length > 0);
+    if (at < 0) return undefined;
+    return { ...(from !== undefined && at === 1 ? { from } : {}), to: Number(results[at]!.rows[0]!.change_seq) };
+  }
+
+  /**
+   * The artifact's files changed and nothing else says so in the catalog: gives it a new change number. `since`: only
+   * when it was given none at or after that time (ISO), which is when those files were last written. Whether it did.
+   */
+  async noteChange(id: string, options: { since?: string } = {}): Promise<boolean> {
+    return (await this.#change(id, { sql: '', params: [] }, options.since === undefined ? undefined : { sql: 'changed_at < ?', params: [options.since] })) !== undefined;
+  }
+
+  /**
+   * The last change number handed out, and the largest one among the removals no longer kept ({@link purgeNews}): a
+   * computer that saw less than `forgotten` may never hear of an artifact that is gone.
+   */
+  async changeCounter(): Promise<{ last: number; forgotten: number }> {
+    const rows = await this.driver.all<{ key: string; value: string }>('SELECT key, value FROM site WHERE key IN (?, ?)', [CHANGE_SEQ_KEY, CHANGE_FORGOTTEN_KEY]);
+    const read = (key: string): number => Number(rows.find((row) => row.key === key)?.value ?? 0);
+    return { last: read(CHANGE_SEQ_KEY), forgotten: read(CHANGE_FORGOTTEN_KEY) };
+  }
+
+  /** A person's own artifacts with a change number above `since`, by that number, at most `limit`: the ones in the trash, deleted or handed to someone else as `removed`. */
+  async listChanges(ownerUser: string, since: number, limit: number): Promise<ArtifactChange[]> {
+    const rows = await this.driver.all<{ id: string; title: string; n: number; gone: number }>(
+      `SELECT id, title, change_seq AS n, CASE WHEN trashed_at IS NULL THEN 0 ELSE 1 END AS gone FROM artifacts WHERE owner_user = ? AND change_seq > ?
+       UNION ALL
+       SELECT artifact_id, title, change_seq, 1 FROM artifact_removals WHERE owner_user = ? AND change_seq > ?
+       ORDER BY n LIMIT ?`,
+      [ownerUser, since, ownerUser, since, limit],
+    );
+    return rows.map((row) => ({ id: row.id, change: Number(row.n), title: row.title, removed: Number(row.gone) === 1 }));
+  }
+
   /** Records an edit: `updated_at` now, and the title and type release when given. */
   async touchArtifact(id: string, patch: { title?: string; typeRelease?: string | null } = {}): Promise<ArtifactRow | undefined> {
     const sets = ['updated_at = ?'];
@@ -1078,7 +1220,7 @@ export class Catalog {
       params.push(patch.title);
     }
     if (patch.typeRelease !== undefined) sets.push('type_release = ?'), params.push(patch.typeRelease);
-    await this.driver.run(`UPDATE artifacts SET ${sets.join(', ')} WHERE id = ?`, [...params, id]);
+    await this.#change(id, { sql: sets.join(', '), params });
     return this.getArtifact(id);
   }
 
@@ -1115,17 +1257,17 @@ export class Catalog {
     }
     // A failed database write leaves the pending title in place. A subsequent content report can confirm a
     // successful file write; a retry after expiry re-reads the latest file, never writes a previous snapshot.
-    const result = await this.driver.run(
-      `UPDATE artifacts SET title = ?, title_source = ?, title_version = title_version + 1, title_pending = NULL, title_until = NULL, updated_at = ?
-       WHERE id = ? AND title_version = ? AND title_pending = ?`,
-      [saved.title, saved.source ?? null, this.#iso(), artifact.id, version + 1, title],
+    const committed = await this.#change(
+      artifact.id,
+      { sql: 'title = ?, title_source = ?, title_version = title_version + 1, title_pending = NULL, title_until = NULL, updated_at = ?', params: [saved.title, saved.source ?? null, this.#iso()] },
+      { sql: 'title_version = ? AND title_pending = ?', params: [version + 1, title] },
     );
-    if (!result.changes) throw conflict();
+    if (!committed) throw conflict();
     // An editor could save another title between the file write and the catalog commit. Its notification
     // could not change a reserved name. Read the file again with the newly committed version as the guard.
     if (read) {
-      const committed = { ...artifact, title: saved.title, titleVersion: version + 2, titlePending: undefined, titleSource: saved.source };
-      const next = await this.touchContent(committed, read, undefined, true);
+      const renamed = { ...artifact, title: saved.title, titleVersion: version + 2, titlePending: undefined, titleSource: saved.source };
+      const { title: next } = await this.#touch(renamed, read, undefined, { reconcile: true });
       if (next) saved.title = next;
     }
     return { title: saved.title, ...(saved.path ? { path: saved.path } : {}) };
@@ -1136,17 +1278,30 @@ export class Catalog {
    * with what is stored now and, for hand-named pages, with what the source said at the rename. A lost race
    * still counts as an edit, but must not publish the discarded title.
    */
-  async touchContent(
+  async touchContent(artifact: ArtifactRow, read: () => Promise<string | undefined>, report?: { title?: string; proposed: boolean }): Promise<string | undefined> {
+    return (await this.#touch(artifact, read, report)).title;
+  }
+
+  /**
+   * {@link touchContent} for files just written whose artifact was read before the write: with the change number they
+   * gave it, and `from` when it had `artifact.change` until then. (`change` is undefined when the artifact is gone.)
+   */
+  async touchWritten(artifact: ArtifactRow, read: () => Promise<string | undefined>): Promise<{ title?: string; change?: ChangeStep }> {
+    return this.#touch(artifact, read, undefined, artifact.change === undefined ? {} : { from: artifact.change });
+  }
+
+  /** `reconcile`: only the title, when it differs. `from`: the change number to answer as the one before. */
+  async #touch(
     artifact: ArtifactRow,
     read: () => Promise<string | undefined>,
     report?: { title?: string; proposed: boolean },
-    reconcile = false,
-  ): Promise<string | undefined> {
+    options: { reconcile?: boolean; from?: number } = {},
+  ): Promise<{ title?: string; change?: ChangeStep }> {
     const reported = report?.title?.trim().slice(0, 200);
     // An editor's explicit frame proposal is a manual title too. HTML discovery has no author.
     if (reported && report?.proposed) {
       const saved = await this.renameArtifact(artifact, reported, async () => ({ title: reported, source: (await read())?.trim().slice(0, 200) }), read);
-      return saved.title;
+      return { title: saved.title };
     }
     // A notification can have been waiting since before a concurrent rename. Retry a lost version check
     // once from the current file. Never repeat the notification's old hint.
@@ -1157,19 +1312,21 @@ export class Catalog {
       if (!pending || pending.until <= this.#iso()) {
         const declared = hint || (await read())?.trim().slice(0, 200);
         if (!declared || declared === artifact.titleSource || (declared === artifact.title && !artifact.titleSource && !pending)) break;
-        const result = await this.driver.run(
-          `UPDATE artifacts SET title = ?, title_version = title_version + 1, title_source = NULL, title_pending = NULL, title_until = NULL, updated_at = ?
-           WHERE id = ? AND title_version = ? AND trashed_at IS NULL`,
-          [declared, this.#iso(), artifact.id, version],
+        const change = await this.#change(
+          artifact.id,
+          { sql: 'title = ?, title_version = title_version + 1, title_source = NULL, title_pending = NULL, title_until = NULL, updated_at = ?', params: [declared, this.#iso()] },
+          { sql: 'title_version = ? AND trashed_at IS NULL', params: [version] },
+          options.from,
         );
-        if (result.changes) return declared === artifact.title ? undefined : declared;
+        if (change) return { ...(declared === artifact.title ? {} : { title: declared }), change };
       }
       const current = await this.getArtifact(artifact.id);
       if (!current || current.trashedAt || current.titleVersion === artifact.titleVersion && !!current.titlePending === !!pending) break;
       artifact = current;
     }
-    if (!reconcile) await this.driver.run('UPDATE artifacts SET updated_at = ? WHERE id = ?', [this.#iso(), artifact.id]);
-    return undefined;
+    if (options.reconcile) return {};
+    const change = await this.#change(artifact.id, { sql: 'updated_at = ?', params: [this.#iso()] }, undefined, options.from);
+    return change ? { change } : {};
   }
 
   /** Moves an artifact to the trash (only its owner and admins may open it there); false when missing or already there. */
@@ -1177,7 +1334,8 @@ export class Catalog {
     const artifact = await this.getArtifact(id);
     if (!artifact || artifact.trashedAt !== null) return false;
     // A folder whose home page it was goes back to its listing (restoring it does not make it the home again).
-    await this.driver.batch([{ sql: 'UPDATE artifacts SET trashed_at = ? WHERE id = ?', params: [this.#iso(), id] }, bump(id), { sql: 'UPDATE folders SET home_artifact = NULL, etag = etag + 1 WHERE home_artifact = ?', params: [id] }]);
+    const now = this.#iso();
+    await this.driver.batch([takeChange(id), { sql: `UPDATE artifacts SET trashed_at = ?, change_seq = ${CHANGE_TAKEN}, changed_at = ? WHERE id = ?`, params: [now, now, id] }, bump(id), { sql: 'UPDATE folders SET home_artifact = NULL, etag = etag + 1 WHERE home_artifact = ?', params: [id] }]);
     return true;
   }
 
@@ -1185,7 +1343,7 @@ export class Catalog {
   async restoreArtifact(id: string): Promise<boolean> {
     const artifact = await this.getArtifact(id);
     if (!artifact || artifact.trashedAt === null) return false;
-    await this.driver.batch([{ sql: 'UPDATE artifacts SET trashed_at = NULL WHERE id = ?', params: [id] }, bump(id)]);
+    await this.driver.batch([takeChange(id), { sql: `UPDATE artifacts SET trashed_at = NULL, change_seq = ${CHANGE_TAKEN}, changed_at = ? WHERE id = ?`, params: [this.#iso(), id] }, bump(id)]);
     return true;
   }
 
@@ -1197,10 +1355,12 @@ export class Catalog {
 
   /**
    * Deletes an artifact's record with its grants, links, guests, pins, outbox entries (and the webhook deliveries of
-   * them still to make) and what MCP agents saw of it (its files are the caller's).
+   * them still to make) and what MCP agents saw of it (its files are the caller's). Its owner's computers are told.
    */
   async deleteArtifact(id: string): Promise<void> {
     await this.driver.batch([
+      takeChange(id),
+      removal(id, this.#iso()),
       { sql: 'DELETE FROM guests WHERE artifact_id = ?', params: [id] },
       { sql: 'DELETE FROM links WHERE artifact_id = ?', params: [id] },
       { sql: 'DELETE FROM grants WHERE artifact_id = ?', params: [id] },
@@ -1232,10 +1392,17 @@ export class Catalog {
     return this.getArtifact(id);
   }
 
-  /** Hands an artifact to another user; false when it is missing. */
+  /** Hands an artifact to another user; false when it is missing. For the old owner's computers it is gone. */
   async setArtifactOwner(id: string, userId: string): Promise<boolean> {
     if (!(await this.getArtifact(id))) return false;
-    await this.driver.batch([{ sql: 'UPDATE artifacts SET owner_user = ? WHERE id = ?', params: [userId, id] }, bump(id)]);
+    const now = this.#iso();
+    await this.driver.batch([
+      takeChange(id),
+      removal(id, now, userId),
+      { sql: `UPDATE artifacts SET owner_user = ?, change_seq = ${CHANGE_TAKEN}, changed_at = ? WHERE id = ?`, params: [userId, now, id] },
+      { sql: 'DELETE FROM artifact_removals WHERE owner_user = ? AND artifact_id = ?', params: [userId, id] },
+      bump(id),
+    ]);
     return true;
   }
 
@@ -2295,19 +2462,23 @@ export class Catalog {
 
   /**
    * Queues a message for a user's agent. Ids only increase, also across deleted artifacts (whose rows go): a Link
-   * keeps the last id it handled and asks for the ones after it, so an id handed out again would never reach it.
+   * keeps the last id it handled and asks for the ones after it, so an id handed out again would never reach it. The id
+   * is taken and the row written in one transaction, so a row never appears behind one that was sent already.
+   * `from`: the computer (an agent token's id) the news comes from, which is not told it.
    */
-  async appendOutbox(input: { artifactId: string; toUser: string; kind: string; payload: unknown }): Promise<OutboxRecord> {
-    const payload = JSON.stringify(input.payload ?? null);
-    const [taken] = await this.driver.all<{ value: string }>(
-      "INSERT INTO site (key, value) VALUES (?, '1') ON CONFLICT (key) DO UPDATE SET value = CAST(CAST(site.value AS INTEGER) + 1 AS TEXT) RETURNING value",
-      [OUTBOX_SEQ_KEY],
-    );
-    const id = Number(taken!.value);
-    await this.driver.run('INSERT INTO outbox (id, artifact_id, to_user, kind, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)', [id, input.artifactId, input.toUser, input.kind, payload, this.#iso()]);
-    if (input.kind === 'wake') await this.#requestsWait(id, input.artifactId, input.payload);
-    const row = await this.driver.get<OutboxRow>('SELECT * FROM outbox WHERE id = ?', [id]);
-    return toOutbox(row!);
+  async appendOutbox(input: { artifactId: string; toUser: string; kind: string; payload: unknown; from?: string }): Promise<OutboxRecord> {
+    const now = this.#iso();
+    const id = taken(OUTBOX_SEQ_KEY);
+    const results = await this.driver.batch([
+      take(OUTBOX_SEQ_KEY),
+      {
+        sql: `INSERT INTO outbox (id, artifact_id, to_user, kind, payload_json, created_at) VALUES (${id}, ?, ?, ?, ?, ?) RETURNING *`,
+        params: [input.artifactId, input.toUser, input.kind, JSON.stringify(input.payload ?? null), now],
+      },
+      ...(input.from === undefined ? [] : [{ sql: `INSERT INTO outbox_seen (token_id, outbox_id, seen_at) VALUES (?, ${id}, ?)`, params: [input.from, now] }]),
+      ...(input.kind === 'wake' ? this.#requestsWait(id, input.artifactId, input.payload, now) : []),
+    ]);
+    return toOutbox(results[1]!.rows[0] as unknown as OutboxRow);
   }
 
   // -------------------------------------------------------------------------
@@ -2319,18 +2490,14 @@ export class Catalog {
   // computer reports what becomes of it (`reportRequests`); one that does not report leaves no row
   // (`ackOutbox` without `follows`), so the site never says more than it was told.
 
-  /** The requests and threads of a wake just queued as outbox row `outboxId` wait for the owner's agent. */
-  async #requestsWait(outboxId: number, artifactId: string, payload: unknown): Promise<void> {
+  /** The requests and threads of a wake queued in the same transaction, as outbox row `outboxId` (SQL), wait for the owner's agent. */
+  #requestsWait(outboxId: string, artifactId: string, payload: unknown, now: string): SqlStatement[] {
     const items = wakeItemsOf({ source: (payload ?? null) as WakeItemIds | null }).slice(0, REQUEST_MAX_PER_WAKE);
-    if (items.length === 0) return;
-    const now = this.#iso();
-    await this.driver.batch(
-      items.map((item) => ({
-        sql: `INSERT INTO request_states (artifact_id, kind, request_id, state, sent_at, state_at, outbox_id, taker) VALUES (?, ?, ?, 'waiting', ?, ?, ?, NULL)
-              ON CONFLICT (artifact_id, kind, request_id) DO UPDATE SET state = 'waiting', state_at = excluded.state_at, outbox_id = excluded.outbox_id, taker = NULL`,
-        params: [artifactId, item.kind, item.id, now, now, outboxId],
-      })),
-    );
+    return items.map((item) => ({
+      sql: `INSERT INTO request_states (artifact_id, kind, request_id, state, sent_at, state_at, outbox_id, taker) VALUES (?, ?, ?, 'waiting', ?, ?, ${outboxId}, NULL)
+            ON CONFLICT (artifact_id, kind, request_id) DO UPDATE SET state = 'waiting', state_at = excluded.state_at, outbox_id = excluded.outbox_id, taker = NULL`,
+      params: [artifactId, item.kind, item.id, now, now],
+    }));
   }
 
   /** A Page may send the same thread again. Match the receipt to the particular wake that carried it. */
@@ -2401,15 +2568,16 @@ export class Catalog {
   }
 
   /**
-   * The owner's computer says which agent has each artifact and whether it can be woken. Only `ownerUser`'s own
-   * artifacts change. Returns the ids of those it said something new of.
+   * The owner's computer says which agent has each artifact and whether it can be woken. `copy`: it keeps its own copy and
+   * has just synced it, which is remembered with the time until a report without it. Only `ownerUser`'s own artifacts
+   * change. Returns the ids of those it said something new of.
    */
-  async reportAgents(ownerUser: string, agents: ReadonlyArray<ArtifactAgent & { artifactId: string }>): Promise<string[]> {
+  async reportAgents(ownerUser: string, agents: ReadonlyArray<Omit<ArtifactAgent, 'syncedAt'> & { artifactId: string; copy?: boolean }>): Promise<string[]> {
     const latest = new Map(agents.map((agent) => [agent.artifactId, agent]));
     if (latest.size === 0) return [];
     // Read together first: a computer says all of them each time it connects, and most of the time nothing is new.
     const rows = await this.driver.all<ArtifactAgentRow & { id: string }>(
-      `SELECT a.id, g.name, g.wakes_idle, g.unowned, g.opens, g.new_in FROM artifacts a LEFT JOIN artifact_agents g ON g.artifact_id = a.id
+      `SELECT a.id, g.name, g.wakes_idle, g.unowned, g.opens, g.new_in, g.synced_at FROM artifacts a LEFT JOIN artifact_agents g ON g.artifact_id = a.id
        WHERE a.owner_user = ? AND a.id IN (SELECT value FROM json_each(?))`,
       [ownerUser, JSON.stringify([...latest.keys()])],
     );
@@ -2417,52 +2585,62 @@ export class Catalog {
     const changed = rows.filter((row) => {
       const said = latest.get(row.id)!;
       const was = toArtifactAgent(row);
-      return was.name !== said.name || was.wakesIdle !== said.wakesIdle || was.unowned !== said.unowned || was.opens !== said.opens || was.newIn !== said.newIn;
+      return was.name !== said.name || was.wakesIdle !== said.wakesIdle || was.unowned !== said.unowned || was.opens !== said.opens || was.newIn !== said.newIn || (said.copy !== true && was.syncedAt !== undefined);
     });
-    if (changed.length === 0) return [];
-    await this.driver.batch(
-      changed.map(({ id }) => {
+    // Synced again, and nothing else is new: the time alone, of all of them in one statement.
+    const again = rows.filter((row) => latest.get(row.id)!.copy === true && !changed.includes(row)).map((row) => row.id);
+    if (changed.length === 0 && again.length === 0) return [];
+    await this.driver.batch([
+      ...changed.map(({ id }) => {
         const said = latest.get(id)!;
         return {
-          sql: `INSERT INTO artifact_agents (artifact_id, name, wakes_idle, unowned, opens, new_in, said_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (artifact_id) DO UPDATE SET name = excluded.name, wakes_idle = excluded.wakes_idle, unowned = excluded.unowned, opens = excluded.opens, new_in = excluded.new_in, said_at = excluded.said_at`,
-          params: [id, said.name, said.wakesIdle ? 1 : 0, said.unowned ? 1 : 0, said.opens ? 1 : 0, said.newIn, now],
+          sql: `INSERT INTO artifact_agents (artifact_id, name, wakes_idle, unowned, opens, new_in, said_at, synced_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (artifact_id) DO UPDATE SET name = excluded.name, wakes_idle = excluded.wakes_idle, unowned = excluded.unowned, opens = excluded.opens, new_in = excluded.new_in, said_at = excluded.said_at, synced_at = excluded.synced_at`,
+          params: [id, said.name, said.wakesIdle ? 1 : 0, said.unowned ? 1 : 0, said.opens ? 1 : 0, said.newIn, now, said.copy === true ? now : null],
         };
       }),
-    );
-    return changed.map((row) => row.id);
+      ...(again.length ? [{ sql: 'UPDATE artifact_agents SET synced_at = ? WHERE artifact_id IN (SELECT value FROM json_each(?))', params: [now, JSON.stringify(again)] }] : []),
+    ]);
+    return [...changed.map((row) => row.id), ...again];
   }
 
   /** The agent that has the artifact on its owner's computer, as that computer last said; undefined when it never did. */
   async agentOf(artifactId: string): Promise<ArtifactAgent | undefined> {
-    const row = await this.driver.get<ArtifactAgentRow>('SELECT name, wakes_idle, unowned, opens, new_in FROM artifact_agents WHERE artifact_id = ?', [artifactId]);
+    const row = await this.driver.get<ArtifactAgentRow>('SELECT name, wakes_idle, unowned, opens, new_in, synced_at FROM artifact_agents WHERE artifact_id = ?', [artifactId]);
     return row ? toArtifactAgent(row) : undefined;
   }
 
   /**
    * The smallest id at or below `upTo` of a user's message that was never sent nor acknowledged, if any. Such a row is
    * behind a Link's saved cursor only when its id was handed out again (before ids came from `outbox.seq`): a stream
-   * starts before it so that it is sent.
+   * starts before it so that it is sent. `computer` as in {@link listOutbox}.
    */
-  async firstUnsentOutbox(toUser: string, upTo: number): Promise<number | undefined> {
-    const row = await this.driver.get<{ n: number | null }>('SELECT MIN(id) AS n FROM outbox WHERE to_user = ? AND id <= ? AND delivered_at IS NULL AND acked_at IS NULL', [toUser, upTo]);
+  async firstUnsentOutbox(toUser: string, upTo: number, computer?: string): Promise<number | undefined> {
+    const mine = unheard(computer);
+    const row = await this.driver.get<{ n: number | null }>(`SELECT MIN(id) AS n FROM outbox WHERE to_user = ? AND id <= ? AND delivered_at IS NULL AND acked_at IS NULL${mine.sql}`, [toUser, upTo, ...mine.params]);
     return row?.n == null ? undefined : Number(row.n);
   }
 
   /**
-   * A user's messages at or below `upTo` that were never sent nor acknowledged, oldest first. One lands behind a
-   * stream's cursor when a later id's row was written first (two messages queued at once), or when its id was handed
-   * out again before ids came from `outbox.seq`.
+   * A user's messages at or below `upTo` that were never sent nor acknowledged, oldest first. One is behind a stream's
+   * cursor when an MCP call gave it back, or when its id was handed out again before ids came from `outbox.seq`.
+   * `computer` as in {@link listOutbox}.
    */
-  async listUnsentOutbox(toUser: string, upTo: number, limit = 100): Promise<OutboxRecord[]> {
+  async listUnsentOutbox(toUser: string, upTo: number, limit = 100, computer?: string): Promise<OutboxRecord[]> {
+    const mine = unheard(computer);
     return (
-      await this.driver.all<OutboxRow>('SELECT * FROM outbox WHERE to_user = ? AND id <= ? AND delivered_at IS NULL AND acked_at IS NULL ORDER BY id LIMIT ?', [toUser, upTo, limit])
+      await this.driver.all<OutboxRow>(`SELECT * FROM outbox WHERE to_user = ? AND id <= ? AND delivered_at IS NULL AND acked_at IS NULL${mine.sql} ORDER BY id LIMIT ?`, [toUser, upTo, ...mine.params, limit])
     ).map(toOutbox);
   }
 
-  /** A user's messages not yet acknowledged, after the cursor `after` (an id), oldest first. */
-  async listOutbox(toUser: string, after = 0, limit = 100): Promise<OutboxRecord[]> {
-    return (await this.driver.all<OutboxRow>('SELECT * FROM outbox WHERE to_user = ? AND acked_at IS NULL AND id > ? ORDER BY id LIMIT ?', [toUser, after, limit])).map(toOutbox);
+  /**
+   * A user's messages not yet acknowledged, after the cursor `after` (an id), oldest first. With `computer` (an agent
+   * token's id), only what is still to be told that one: none it has acknowledged or passed over ({@link ackOutbox}), and
+   * no news from before it was linked that another computer was sent.
+   */
+  async listOutbox(toUser: string, after = 0, limit = 100, computer?: string): Promise<OutboxRecord[]> {
+    const mine = unheard(computer);
+    return (await this.driver.all<OutboxRow>(`SELECT * FROM outbox WHERE to_user = ? AND acked_at IS NULL AND id > ?${mine.sql} ORDER BY id LIMIT ?`, [toUser, after, ...mine.params, limit])).map(toOutbox);
   }
 
   /**
@@ -2506,24 +2684,85 @@ export class Catalog {
     return took;
   }
 
+  /** {@link claimOutbox} with `link` for several rows in one statement: the ids that may be sent. */
+  async claimOutboxForLink(ids: readonly number[], toUser: string): Promise<number[]> {
+    if (ids.length === 0) return [];
+    const rows = await this.driver.all<{ id: number }>(`UPDATE outbox SET delivered_at = COALESCE(delivered_at, ?) WHERE to_user = ? AND acked_at IS NULL AND id IN ${IDS_LISTED} RETURNING id`, [this.#iso(), toUser, JSON.stringify([...ids])]);
+    return rows.map((row) => Number(row.id));
+  }
+
   async markOutboxDelivered(ids: readonly number[]): Promise<void> {
     if (ids.length === 0) return;
-    await this.driver.run(`UPDATE outbox SET delivered_at = ? WHERE delivered_at IS NULL AND id IN (${placeholders(ids.length)})`, [this.#iso(), ...ids]);
+    await this.driver.run(`UPDATE outbox SET delivered_at = ? WHERE delivered_at IS NULL AND id IN ${IDS_LISTED}`, [this.#iso(), JSON.stringify([...ids])]);
   }
 
   /**
-   * The user's agent confirms messages; returns how many it acknowledged (others' ids are ignored). `follows`: the
-   * computer goes on to report where the requests of these messages stand ({@link reportRequests}). One that does not
-   * (an older version) leaves the site knowing nothing more of them, so their rows go: a page then keeps what it
-   * showed, as it did before the site followed requests.
+   * The user's agent confirms messages; returns how many it acknowledged (others' ids are ignored). `computer` (an agent
+   * token's id) says which of their computers does:
+   *
+   * - What one computer acts on (`wake`, `data-refresh`, `agent-session`) is then done for all of them.
+   * - News (`files`, `artifact`) is done for that computer alone; the others still get it. Without `computer` it is done
+   *   for all.
+   * - `skip`: messages about artifacts that computer does not have. It is not sent them again, and nothing else changes.
+   *
+   * `follows`: the computer goes on to report where the requests of these messages stand ({@link reportRequests}). One
+   * that does not (an older version) leaves the site knowing nothing more of them, so their rows go: a page then keeps
+   * what it showed, as it did before the site followed requests.
    */
-  async ackOutbox(toUser: string, ids: readonly number[], options: { follows?: boolean } = {}): Promise<number> {
-    if (ids.length === 0) return 0;
-    const { changes } = await this.driver.run(`UPDATE outbox SET acked_at = ? WHERE to_user = ? AND acked_at IS NULL AND id IN (${placeholders(ids.length)})`, [this.#iso(), toUser, ...ids]);
-    if (!options.follows) {
-      await this.driver.run(`DELETE FROM request_states WHERE state = 'waiting' AND taker IS NULL AND outbox_id IN (SELECT id FROM outbox WHERE to_user = ? AND id IN (${placeholders(ids.length)}))`, [toUser, ...ids]);
+  async ackOutbox(toUser: string, ids: readonly number[], options: { follows?: boolean; computer?: string; skip?: readonly number[] } = {}): Promise<number> {
+    const { computer, skip = [] } = options;
+    const now = this.#iso();
+    const listed = JSON.stringify([...ids]);
+    const statements: SqlStatement[] = [];
+    if (ids.length > 0) {
+      statements.push({ sql: `UPDATE outbox SET acked_at = ? WHERE to_user = ? AND acked_at IS NULL${computer === undefined ? '' : ` AND kind NOT IN ${NEWS_KINDS}`} AND id IN ${IDS_LISTED}`, params: [now, toUser, listed] });
+      if (computer !== undefined) {
+        statements.push({
+          sql: `INSERT INTO outbox_seen (token_id, outbox_id, seen_at) SELECT ?, id, ? FROM outbox WHERE to_user = ? AND acked_at IS NULL AND kind IN ${NEWS_KINDS} AND id IN ${IDS_LISTED} ON CONFLICT (token_id, outbox_id) DO NOTHING`,
+          params: [computer, now, toUser, listed],
+        });
+      }
     }
-    return changes;
+    const acking = statements.length;
+    if (computer !== undefined && skip.length > 0) {
+      statements.push({
+        sql: `INSERT INTO outbox_seen (token_id, outbox_id, seen_at) SELECT ?, id, ? FROM outbox WHERE to_user = ? AND acked_at IS NULL AND id IN ${IDS_LISTED} ON CONFLICT (token_id, outbox_id) DO NOTHING`,
+        params: [computer, now, toUser, JSON.stringify([...skip])],
+      });
+    }
+    if (ids.length > 0 && !options.follows) {
+      statements.push({ sql: `DELETE FROM request_states WHERE state = 'waiting' AND taker IS NULL AND outbox_id IN (SELECT id FROM outbox WHERE to_user = ? AND id IN ${IDS_LISTED})`, params: [toUser, listed] });
+    }
+    if (statements.length === 0) return 0;
+    return (await this.driver.batch(statements)).slice(0, acking).reduce((sum, result) => sum + result.changes, 0);
+  }
+
+  /** Whether `userId` has another computer linked than `computer` (an agent token's id): a live token with `scope`. */
+  async hasOtherComputer(userId: string, computer: string, scope: string): Promise<boolean> {
+    const rows = await this.driver.all<{ scopes: string }>('SELECT scopes FROM agent_tokens WHERE user_id = ? AND id <> ? AND revoked_at IS NULL AND (refresh_expires_at IS NULL OR refresh_expires_at > ?)', [userId, computer, this.#iso()]);
+    return rows.some((row) => parseJson<string[]>(row.scopes, []).includes(scope));
+  }
+
+  /**
+   * Removes what nobody will ask for any more (the hourly upkeep): news and old one-time messages a computer never came
+   * for, what was kept of who had them, and what is told of artifacts gone long ago (`changeCounter` keeps up to where).
+   * Returns how many messages went.
+   */
+  async purgeNews(): Promise<number> {
+    const cutoff = this.#iso(-NEWS_KEPT_MS);
+    const forget = this.#iso(-REMOVALS_KEPT_MS);
+    const results = await this.driver.batch([
+      { sql: `DELETE FROM outbox WHERE kind IN ${PASSING_KINDS} AND created_at < ?`, params: [cutoff] },
+      // One a computer passed over stays for as long as the message waits for another.
+      { sql: 'DELETE FROM outbox_seen WHERE seen_at < ? AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.id = outbox_seen.outbox_id AND o.acked_at IS NULL)', params: [cutoff] },
+      {
+        sql: `INSERT INTO site (key, value) SELECT '${CHANGE_FORGOTTEN_KEY}', CAST(change_seq AS TEXT) FROM artifact_removals WHERE removed_at < ? ORDER BY change_seq DESC LIMIT 1
+              ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+        params: [forget],
+      },
+      { sql: 'DELETE FROM artifact_removals WHERE removed_at < ?', params: [forget] },
+    ]);
+    return results[0]!.changes;
   }
 
   // -------------------------------------------------------------------------

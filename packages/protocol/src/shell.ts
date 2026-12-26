@@ -514,6 +514,11 @@ export interface AgentWaiting {
   again?: string;
   fresh?: string;
   other?: string;
+  /**
+   * It is so for everything sent from this page now, not only for what waits already: the owner's computer syncs from
+   * time to time and has it then. The page says {@link text} after sending too.
+   */
+  later?: true;
 }
 
 /** Who the person chose for a comment, as the page shows it. The Shell alone knows which session or app that is. */
@@ -556,7 +561,8 @@ export type ShellToPage =
    * `agentTarget`: the person can choose here which agent session gets their comments (`agent_target`); absent where
    * they cannot (a site, a shared page, a snapshot, an embed, an older Shell). Sent again when it changes.
    * `agentWaiting`: on a site, to the artifact's owner: what their comments wait for, and how to go on on their
-   * computer, though there is no choice of sessions here. Sent again when it changes.
+   * computer, though there is no choice of sessions here; to everyone who may comment, when the owner's computer syncs
+   * from time to time (`later`). Sent again when it changes.
    */
   | { openArtifacts: 'chrome_hello'; draws?: ChromeDraw[]; clipboard?: boolean; theme?: HostTheme; sidebar?: boolean; agentTarget?: AgentTargetOffer; agentWaiting?: AgentWaiting }
   /** The answer to an `agent_target`. */

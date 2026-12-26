@@ -79,6 +79,23 @@ From the top: the **New** tiles, the **Templates** shelf, then **Your artifacts*
   search, **Sort and filter** and the list or grid switch at its right; **New** stays at the top. A folder's page has
   them in its own heading.
 
+## Local copies
+
+An artifact shared live to a site can be worked on as a [local copy](sharing.md#a-local-copy-on-your-computer) that syncs
+with the site. On the library page of your computer and in Desktop:
+
+- **A mark** on its card or row says when there is something to know: a cloud with an arrow, changes here that are not on
+  the site yet; a warning sign, both sides changed the same thing, this computer is signed out of the site, or the last
+  sync failed. Point at it to read which. Open the artifact to settle it. No mark: nothing waits here.
+- **Sync all local copies**, the round arrow beside the search, syncs every one now and says how it went. It is there when
+  you have a local copy.
+- **A card's menu** has **Sync now** and **Work live** for a local copy, and **Work on a local copy** for one you work on
+  live. Docs and Sheets say **Only live** there.
+- **Copy link** copies the address on the site, which other people can open.
+
+**Settings → Sharing** has when they sync: **Sync local copies by themselves**, and **Also check the sites** every so many
+minutes.
+
 ## Start from a template
 
 Click a template on the home page's shelf or in **Templates**, or pick it under **New**. When it asks for something at

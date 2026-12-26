@@ -151,6 +151,18 @@ describe('what the page is offered', () => {
     assert.deepEqual([/No session/.test(handed.text), handed.again, !!handed.fresh], [true, undefined, true]);
   });
 
+  it("on a site whose owner's computer syncs from time to time, says when to everyone who may comment", () => {
+    const agent = { state: 'offline', name: 'Claude', syncedAt: new Date(Date.now() - 2 * 3600_000).toISOString() };
+    const on = (role: string, said: Record<string, unknown>) => {
+      useShell.setState({ boot: { ...boot, userName: 'Mei', cloud: { role, agent: said } } as unknown as ShellBoot, artifact: null });
+      return waitingOf(useShell.getState());
+    };
+    for (const role of ['editor', 'commenter']) assert.deepEqual(on(role, agent), { text: 'Synced with Mei’s computer 2 hours ago. What you send is delivered at the next sync.', later: true });
+    assert.match(on('owner', agent)!.text, /Synced with your computer/);
+    assert.equal(on('viewer', agent), null);
+    assert.equal(on('editor', { ...agent, state: 'online' }), null);
+  });
+
   it('is nothing on a site and on an artifact a type server shows', () => {
     for (const extra of [{ cloud: { role: 'owner' } }, { typeServer: true }]) {
       useShell.setState({ boot: { ...boot, ...extra } as unknown as ShellBoot });

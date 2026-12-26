@@ -19,6 +19,7 @@ import { failureReply } from '../src/errors.ts';
 import {
   LibraryError,
   createArg,
+  editedOn,
   etagArg,
   folderCreateArg,
   folderDeleteArg,
@@ -953,10 +954,10 @@ describe('what the home page may ask', () => {
     for (const bad of ['folders.delete', 'sites', 'runtime.update', '', 3]) assert.throws(() => folderRouteArg(bad), LibraryError, String(bad));
   });
 
-  it("a folder route goes with its method; a move's preview reaches the page; the event stream's folder progress and changed send targets are read", async () => {
+  it("a folder route goes with its method; a move's preview reaches the page; the event stream's folder progress and changed send targets are read, and where a copy stands", async () => {
     const sent: { url: string; method?: string; body: unknown }[] = [];
     const preview = { gains: { people: 0, link: false }, loses: { people: 0, link: false }, from: null, to: 'Trips', digest: 'd1', sites: [{ site: 'a', name: 'A', url: '' }] };
-    const stream = [`data: ${JSON.stringify({ type: 'folders/changed' })}\n\n`, `data: ${JSON.stringify({ type: 'folders/progress', id: 'fld_trips00000a', site: 'a', progress: { phase: 'done', artifacts_done: 1, artifacts_total: 1, current: null, error: null, code: null, failures: [], at: '2026-12-05T00:00:00Z' } })}\n`, `\n: ping\n\n`, `data: ${JSON.stringify({ type: 'send/progress', artifactId: 'art_abc', run: {} })}\n\ndata: ${JSON.stringify({ type: 'send/changed' })}\n\n`];
+    const stream = [`data: ${JSON.stringify({ type: 'folders/changed' })}\n\n`, `data: ${JSON.stringify({ type: 'folders/progress', id: 'fld_trips00000a', site: 'a', progress: { phase: 'done', artifacts_done: 1, artifacts_total: 1, current: null, error: null, code: null, failures: [], at: '2026-12-05T00:00:00Z' } })}\n`, `\n: ping\n\n`, `data: ${JSON.stringify({ type: 'send/progress', artifactId: 'art_abc', run: {} })}\n\ndata: ${JSON.stringify({ type: 'send/changed' })}\n\n`, `data: ${JSON.stringify({ type: 'artifacts/sync', id: 'art_abc' })}\n\ndata: ${JSON.stringify({ type: 'artifacts/sync', id: 'art_abc', status: { state: 'changed' } })}\n\n`];
     const fetchImpl: typeof fetch = async (url, init) => {
       const route = String(url).split('open-artifacts.')[1]!.split('?')[0];
       sent.push({ url: String(url).replace('http://127.0.0.1:4891/api/open-artifacts.', ''), method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
@@ -982,7 +983,33 @@ describe('what the home page may ask', () => {
     assert.deepEqual(sent[2]!.body, { kind: 'artifact', id: 'art_abc', to: 'fld_trips00000a', from: null, confirm: 'd0', publish: true });
     const heard: unknown[] = [];
     await client.folderProgress((event) => heard.push(event), new AbortController().signal);
-    assert.deepEqual(heard.map((e) => (e as { type: string; site?: string }).site ?? (e as { type: string }).type), ['a', 'send/changed']);
+    assert.deepEqual(heard.map((e) => (e as { type: string; site?: string }).site ?? (e as { type: string }).type), ['a', 'send/changed', 'artifacts/sync']);
+  });
+
+  it('the copies of published artifacts go to their own routes; one worked on here is not followed to its site', async () => {
+    const sent: { url: string; method?: string; body: unknown }[] = [];
+    const fetchImpl: typeof fetch = async (url, init) => {
+      sent.push({ url: String(url).replace('http://127.0.0.1:4891/api/open-artifacts.', ''), method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      return String(url).endsWith('.mode') ? new Response(JSON.stringify({ code: 'conflict', message: 'A conflict waits.' }), { status: 409 }) : new Response(JSON.stringify({ id: 'art_abc' }), { status: 200 });
+    };
+    const { copies } = libraryClient({ state: () => ({ url: 'http://127.0.0.1:4891', token: 'secret' }), fetchImpl });
+    await copies.status('art_abc');
+    await copies.sync('art_abc');
+    const refused = await copies.mode('art_abc', 'live').then(
+      () => null,
+      (error: unknown) => failureReply(error),
+    );
+    assert.deepEqual(sent, [
+      { url: 'artifacts.sync?id=art_abc', method: 'GET', body: undefined },
+      { url: 'artifacts.sync', method: 'POST', body: { id: 'art_abc' } },
+      { url: 'artifacts.sync.mode', method: 'POST', body: { id: 'art_abc', mode: 'live' } },
+    ]);
+    assert.equal(refused?.code, 'conflict');
+    const remote = { name: 'team', host: 'https://team.example', url: 'https://team.example/a/x', syncedAt: null };
+    assert.equal(editedOn({ remote }), 'team');
+    assert.equal(editedOn({ remote: { ...remote, mode: 'live' } }), 'team');
+    assert.equal(editedOn({ remote: { ...remote, mode: 'local' } }), null);
+    assert.equal(editedOn({ remote: null }), null);
   });
 
   it("the folders' calls go to the daemon's folder routes with the token; a refusal keeps the daemon's code over the bridge", async () => {

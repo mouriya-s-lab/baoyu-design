@@ -19,6 +19,8 @@ import {
   type FolderMovePreview,
   type FolderShareProgress,
   type FolderShareStatus,
+  type ReplicaMode,
+  type ReplicaStatus,
   type SessionModelsResult,
   type StartValues,
   type StatisticsView,
@@ -28,6 +30,7 @@ import { lastStartForm, readLastStarts, saveLastStart, type LastStart } from './
 import type { StartChoice, StartTo } from './start-target.ts';
 import { artifactActs, folderActs } from './access.ts';
 import type { PageApi, PendingWindow } from './api.ts';
+import { copyEventOf, each, isLocalCopy, linkOf, syncEnded, type CopyEnd } from './copies.ts';
 import { NO_FILTERS, projectName, siteLabel, type Filters } from './filters.ts';
 import { newerProgress } from './folder-sharing.ts';
 import { createFailure, deleteFailure, folderHolds, folderIndex, folderLabel, moveFailure, NAME_PROBLEMS, placeOf, refusalOf, refusalWords, renameFailure, type MoveSubject } from './folders.ts';
@@ -244,6 +247,13 @@ export interface PageState {
   shareProgress: Record<string, Record<string, FolderShareProgress>>;
   /** Sends asked from the page and under way, by `<folder id> <site>`. */
   sending: Record<string, true>;
+  /**
+   * Where the copies of published artifacts stand, by artifact ({@link PageApi.copies}): each local copy's, read once
+   * and then kept by the daemon's events, and a live one's once its menu asked ({@link PageActions.readCopy}).
+   */
+  copies: Record<string, ReplicaStatus>;
+  /** What the person asked of them here is under way: a sync of some, or another way of working, by artifact. */
+  copyBusy: Record<string, true>;
 }
 
 /** What the store does. */
@@ -309,6 +319,12 @@ export interface PageActions {
   setStatistics(view: StatisticsView | null): void;
   closeStatisticsNotice(): void;
   pin(artifact: PageArtifact, pinned: boolean): Promise<void>;
+  /** Reads where a published artifact's copy stands, unless the page knows. */
+  readCopy(artifact: PageArtifact): Promise<void>;
+  /** Syncs these local copies with their sites now, and says how it ended. */
+  syncCopies(artifacts: readonly PageArtifact[]): Promise<void>;
+  /** Works on a published artifact here (`local`) or on its site (`live`) from now on. */
+  workOn(artifact: PageArtifact, mode: ReplicaMode): Promise<void>;
   /** Makes a design system the person's own default, or (`on: false`) stops it being theirs ({@link PageApi.designDefault}). */
   setDesignDefault(artifact: PageArtifact, on: boolean): Promise<void>;
   rename(artifact: PageArtifact, title: string): Promise<void>;
@@ -530,6 +546,9 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
   const renaming = new Map<string, symbol>();
   /** Names confirmed after the current list request began, kept until it answers. */
   const namedDuringLoad = new Map<string, string>();
+  /** How many events told of each copy: an answer that set out before one came is older than it. */
+  const copyEvents = new Map<string, number>();
+  let copiesStale = false;
   /** The folders could not be read last time (the notice says so once, not on every reload). */
   let foldersFailed = false;
   let sayTimer: ReturnType<typeof setTimeout> | undefined;
@@ -543,6 +562,33 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
       if (a.openable) return true;
       get().showToast(t('open.typeMissing', { type: a.typeTitle || a.type }), 'error');
       return false;
+    };
+
+    const copyBusy = (artifacts: readonly PageArtifact[], on: boolean) => {
+      const busy = { ...get().copyBusy };
+      for (const { id } of artifacts) {
+        if (on) busy[id] = true;
+        else delete busy[id];
+      }
+      set({ copyBusy: busy });
+    };
+    const tellCopy = (status: ReplicaStatus) => set({ copies: { ...get().copies, [status.id]: status } });
+    /** Reads one copy's status; an event that came meanwhile is newer than the answer. A failure leaves what is known. */
+    const readStatus = async (id: string) => {
+      const before = copyEvents.get(id);
+      const status = await api.copies?.status(id).catch(() => null);
+      if (status && copyEvents.get(id) === before) tellCopy(status);
+    };
+    /** After a list: the local copies the page does not know yet, all of them when events were missed; the gone ones forgotten. */
+    const readCopies = async () => {
+      if (!api.copies) return;
+      const local = get().artifacts.filter(isLocalCopy);
+      const published = new Set(get().artifacts.filter((a) => a.published).map((a) => a.id));
+      const known = get().copies;
+      if (Object.keys(known).some((id) => !published.has(id))) set({ copies: Object.fromEntries(Object.entries(known).filter(([id]) => published.has(id))) });
+      const all = copiesStale;
+      copiesStale = false;
+      await each(local.filter((a) => all || !known[a.id]), 4, (a) => readStatus(a.id));
     };
 
     const patchFolder = (id: string, change: Partial<PageFolder>) =>
@@ -775,6 +821,8 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
       localFolders: typeof api.folders?.call === 'function',
       shareProgress: {},
       sending: {},
+      copies: {},
+      copyBusy: {},
 
       reload() {
         if (loading) return loading;
@@ -800,6 +848,7 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
               if (folders) keepFolderOnScreen(before);
             }
             pump();
+            void readCopies();
           } catch (error) {
             set({ status: 'error', error: (error as Error).message });
           }
@@ -959,6 +1008,50 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
         }
       },
 
+      async readCopy(artifact) {
+        if (artifact.published && !get().copies[artifact.id]) await readStatus(artifact.id);
+      },
+
+      async syncCopies(artifacts) {
+        const { copies } = api;
+        const asked = artifacts.filter((a) => isLocalCopy(a) && !get().copyBusy[a.id]);
+        if (!copies || !asked.length) return;
+        copyBusy(asked, true);
+        const ends: CopyEnd[] = [];
+        await each(asked, 3, async (artifact) => {
+          try {
+            const { status } = await copies.sync(artifact.id);
+            tellCopy(status);
+            ends.push({ title: artifact.title, status });
+          } catch (error) {
+            ends.push({ title: artifact.title, error: (error as Error).message });
+          } finally {
+            copyBusy([artifact], false);
+          }
+        });
+        const { text, kind } = syncEnded(ends, t);
+        get().showToast(text, kind);
+      },
+
+      async workOn(artifact, mode) {
+        const { copies } = api;
+        if (!copies || !artifact.published || get().copyBusy[artifact.id]) return;
+        copyBusy([artifact], true);
+        try {
+          const status = await copies.mode(artifact.id, mode);
+          tellCopy(status);
+          patch(artifact.id, { published: { ...artifact.published, mode: status.mode } });
+          get().showToast(t(status.mode === 'local' ? 'copy.nowLocal' : 'copy.nowLive', { title: artifact.title, site: status.siteName }));
+          // Its address on this computer goes with the way it is worked on.
+          await get().reload();
+        } catch (error) {
+          if ((error as { code?: string }).code === 'conflict') get().showToast(t('copy.needsAnswer', { title: artifact.title }), 'error');
+          else failed(error);
+        } finally {
+          copyBusy([artifact], false);
+        }
+      },
+
       async setDesignDefault(artifact, on) {
         const designDefault = api.designDefault;
         if (!designDefault) return;
@@ -1009,7 +1102,7 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
         // From another device there is no link to copy: the Shell's address is this computer's loopback.
         if (host.away()) return get().showToast(t('toast.copyRemote'));
         try {
-          await host.copy(artifact.viewUrl);
+          await host.copy(linkOf(artifact));
           get().showToast(t('toast.copied'));
         } catch (error) {
           failed(error);
@@ -1071,6 +1164,15 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
               set({ shareProgress: { ...all, [sent.id]: { ...(all[sent.id] ?? {}), [sent.site]: sent.progress } }, ...(get().live ? {} : { live: true }) });
               return;
             }
+            // A copy stands otherwise with its site: its mark, not a reload (what changed in it comes as `artifacts/changed`).
+            const copy = copyEventOf(event);
+            if (copy) {
+              copyEvents.set(copy.id, (copyEvents.get(copy.id) ?? 0) + 1);
+              const known = get().artifacts.find((a) => a.id === copy.id)?.published;
+              if (known && known.mode !== copy.mode) patch(copy.id, { published: { ...known, mode: copy.mode } });
+              set({ copies: { ...get().copies, [copy.id]: copy }, ...(get().live ? {} : { live: true }) });
+              return;
+            }
             // A send to another service moved on: nothing the page shows (a sign-in or a target tells `send/changed`).
             if ((event as { type?: unknown } | null | undefined)?.type === 'send/progress') return;
             set({ changes: get().changes + 1, ...(get().live ? {} : { live: true }) });
@@ -1082,7 +1184,11 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
               void get().reload();
             }, eventDelayMs);
           },
-          () => set({ live: false }),
+          () => {
+            // What it says while it is away is missed: the copies are read again with the next list.
+            copiesStale = true;
+            set({ live: false });
+          },
         );
         return () => {
           clearTimeout(timer);

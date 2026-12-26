@@ -18,6 +18,7 @@ import type { SessionRef } from './refs.ts';
 import type { ArtifactRole, ShareCloudView } from './type-server.ts';
 import type { WorkspaceDirectoryIdentity } from './workspace-files.ts';
 import type { SiteMediaConfig } from './media-site.ts';
+import type { REPLICA_EVENT, ReplicaMode, ReplicaStatus } from './replica.ts';
 import { SAMPLE_LIBRARY_ROUTES, type SampleLibraryEvent } from './sample.ts';
 import { MEDIA_LIBRARY_ROUTES } from './media.ts';
 import { SEND_LIBRARY_ROUTES, type SendLibraryEvent } from './send.ts';
@@ -143,10 +144,17 @@ export interface ArtifactRemote {
    * and the `artifact` event carry them: no file push does); absent before the first agreement and for other types.
    */
   capabilities?: Record<string, unknown>;
+  /** How this computer works with it (`replica.ts`). Absent: `live`, as everything published before there was a choice. */
+  mode?: ReplicaMode;
+  /** `live` that goes back to `local` by itself once its pages were closed for a while. */
+  returnsToLocal?: true;
+  /** The site's change number at the last sync, and the highest one heard of ({@link LinkChange.change}). */
+  change?: number;
+  seen?: number;
 }
 
-/** Where an artifact is published, as lists show it: {@link ArtifactRemote} without the sync bookkeeping (`base`, `capabilities`). */
-export type ArtifactRemoteView = Omit<ArtifactRemote, 'base' | 'capabilities'>;
+/** Where an artifact is published, as lists show it: {@link ArtifactRemote} without the sync bookkeeping. */
+export type ArtifactRemoteView = Omit<ArtifactRemote, 'base' | 'capabilities' | 'change' | 'seen'>;
 
 /**
  * Why a remote or a published artifact's last sync failed, as a stable code beside its English `lastError`: the host
@@ -385,6 +393,11 @@ export interface CloudAgentView {
   opens?: true;
   /** With `wakesIdle: false` or `unowned`, to the owner only: the app `artifacts.open_session` with `fresh` opens there. */
   newIn?: string;
+  /**
+   * `offline`, and the owner's computer keeps its own copy of the artifact and syncs it from time to time: when it last
+   * did, ISO. What is sent is handed over at its next sync, and pages say that instead of "not connected".
+   */
+  syncedAt?: string;
 }
 
 /**
@@ -584,6 +597,8 @@ export type LibraryEvent =
   | { type: 'view/context'; id: string; at: string }
   /** An upload to the share service is under way or just ended (at most a few a second); the record changes come as `artifacts/changed`. */
   | { type: 'webshare/progress'; id: string; progress: WebShareProgress }
+  /** A published artifact's copy on this computer changed how it stands with its site (`REPLICA_EVENT`, replica.ts). */
+  | { type: typeof REPLICA_EVENT; id: string; status: ReplicaStatus }
   /** Signing in to the share service or out of it changed what `webshare.account` answers. */
   | { type: 'webshare/account' }
   /** `grant/ask`, `grant/answered`, `sample/used`: a page's use of a model (sample.ts). */

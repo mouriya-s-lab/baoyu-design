@@ -69,6 +69,9 @@ export interface LibraryResponses {
   sites: SitesView;
   'desktop.settings': DesktopSettings;
   'design-systems.default': DesignSystemDefaultResponse;
+  /** `GET`: how the copy stands; `POST`: what the sync did. */
+  'artifacts.sync': ReplicaStatus | ReplicaSyncResult;
+  'artifacts.sync.mode': ReplicaStatus;
   folders: FoldersResponse;
   'folders.create': FolderResponse;
   'folders.update': FolderResponse;
@@ -83,6 +86,9 @@ export interface SendOptions {
   signal?: AbortSignal;
 }
 export type LibraryClient = ReturnType<typeof libraryClient>;
+/** The site an artifact is edited on, by its name; null for one that is not published, or worked on here as a local copy. */
+export const editedOn = (record: Pick<ArtifactView, 'remote'> | null | undefined): string | null => (record?.remote && record.remote.mode !== 'local' ? record.remote.name : null);
+
 /**
  * The home page's calls, answered here: the daemon's Library API with its token, which never leaves this process.
  *
@@ -94,8 +100,8 @@ export type LibraryClient = ReturnType<typeof libraryClient>;
  * routes of its table (`SETTINGS_ROUTES`) the same way, by name, never `runtime.update`.
  */
 import { artifactList, deleteAnswer, FOLDER_ROUTES, folderList, folderRouteOf, importedView, pageView, SETTINGS_ROUTES, settingsRouteOf, startedCreateBody, startFileUploads, type FolderRoute, type PageFolder, type SettingsRoute } from '@openartifactsai/library-page/library';
-import { FOLDER_ERRORS, FOLDER_ID, LIBRARY_ROUTES, START_FILE_LIMITS, TEMPLATE_LIMITS, builtinStartOf, importLinkKind, type FolderFollow, type FolderProgressEvent, type FolderSource, type StartFileResult } from '@openartifactsai/protocol';
-import type { SendTargetsEvent } from './contracts.ts';
+import { FOLDER_ERRORS, FOLDER_ID, LIBRARY_ROUTES, START_FILE_LIMITS, TEMPLATE_LIMITS, builtinStartOf, importLinkKind, REPLICA_EVENT, REPLICA_ROUTES, type FolderFollow, type FolderProgressEvent, type FolderSource, type ReplicaMode, type ReplicaStatus, type ReplicaSyncResult, type StartFileResult } from '@openartifactsai/protocol';
+import type { CopyEvent, SendTargetsEvent } from './contracts.ts';
 import { artifactIdOf } from './navigation.ts';
 
 /** The harness this app is to the daemon: an artifact a session of it owns would be its own (it attaches none). */
@@ -458,10 +464,11 @@ export function libraryClient({ state, fetchImpl = fetch }: { state: () => { url
     },
     /**
      * The Library event stream's `folders/progress` (where a folder's send stands) and `send/changed` (the send targets,
-     * a sign-in that ended), which the daemon sends to its event stream only, not to an app's connection: read until
-     * `signal` aborts or the stream ends (the promise settles then).
+     * a sign-in that ended) and `artifacts/sync` (how the copy of a published artifact stands), which the daemon sends to
+     * its event stream only, not to an app's connection: read until `signal` aborts or the stream ends (the promise
+     * settles then).
      */
-    async folderProgress(onProgress: (event: FolderProgressEvent | SendTargetsEvent) => void, signal: AbortSignal) {
+    async folderProgress(onProgress: (event: FolderProgressEvent | SendTargetsEvent | CopyEvent) => void, signal: AbortSignal) {
       const response = await send(LIBRARY_ROUTES.events, { signal });
       if (!response.ok || !response.body) throw new LibraryError(`HTTP ${response.status}`, { status: response.status });
       const reader = response.body.getReader();
@@ -490,6 +497,7 @@ export function libraryClient({ state, fetchImpl = fetch }: { state: () => { url
           const e = objectOf(event);
           if (e.type === 'folders/progress' && typeof e.id === 'string' && typeof e.site === 'string' && e.progress && typeof e.progress === 'object') onProgress(event as FolderProgressEvent);
           else if (e.type === 'send/changed') onProgress({ type: e.type });
+          else if (e.type === REPLICA_EVENT && typeof e.id === 'string' && e.status && typeof e.status === 'object') onProgress(event as CopyEvent);
         }
       }
     },
@@ -579,6 +587,12 @@ export function libraryClient({ state, fetchImpl = fetch }: { state: () => { url
     async designDefault(id: string, on: boolean) {
       await call(LIBRARY_ROUTES.designSystemsDefault, { body: { id, level: 'you', on } });
       return null;
+    },
+    /** The copies of published artifacts on this computer (`artifacts.sync*`); a refusal carries the daemon's code. */
+    copies: {
+      status: async (id: string) => (await call(REPLICA_ROUTES.status, { query: { id } })) as ReplicaStatus,
+      sync: async (id: string) => (await call(REPLICA_ROUTES.sync, { body: { id } })) as ReplicaSyncResult,
+      mode: (id: string, mode: ReplicaMode) => call(REPLICA_ROUTES.mode, { body: { id, mode } }),
     },
     async importLink(url: string) {
       const made = await call(LIBRARY_ROUTES.import, { body: { url } });

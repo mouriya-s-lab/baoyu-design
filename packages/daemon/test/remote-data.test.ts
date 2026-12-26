@@ -49,6 +49,8 @@ const shellDir = tempDir('open-artifacts-shell-');
 
 async function bootDaemon(): Promise<void> {
   daemon = await startDaemon({ port: 0, quiet: true, shellDir, homeDir: join(shellDir, 'no-home') });
+  // These are about artifacts edited on their site; `replica-*.test.ts` is about local copies.
+  daemon.link.newMode = 'live';
   state = (await readDaemon())!;
 }
 

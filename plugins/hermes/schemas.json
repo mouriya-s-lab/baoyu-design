@@ -3,7 +3,7 @@
  "tools": [
   {
    "name": "Artifact",
-   "description": "Make and change artifacts: typed folders of files that open as live pages the person can view, edit, comment on and export. Actions:\n- quickstart {intent, type?}: call first for a new artifact. With type (or an intent that names a type exactly) it returns the call that creates it, the steps for this app and similar artifacts that already exist — and if type is not installed locally, searches the official marketplace (open-artifacts) and installs an exact match automatically. With any other intent it returns the catalog of installed templates and types plus uninstalled official_templates: choose one and call quickstart again with its type.\n- list {scope: \"mine\" | \"all\" | \"types\" | \"folders\", type?, query?}: find existing artifacts (each with its library_folder when it is in one), the installed types, or the person's library folders.\n- publish {type_url, title, folder?, open?}: create an artifact; the result carries its root folder and the type's instructions. publish {url, files, if_match?, check?}: write files when you have no file tools of your own. A page artifact also takes capabilities (on create or write): the runtime capabilities its page may use.\n- move {url, library_folder, from?}: file an artifact in a library folder (fld_..., from list scope \"folders\"), or at the top level (\"top\"). Only when the person asks.\n- read {url, path? | paths?, limit?, cursor?}: the artifact's record, files and actions, or some of its files with their sha256 (file listings page with limit and cursor). With at: the files as that version left them. read {type_url}: a type's instructions, before creating; with path (reference/<file>), one of the reference files those instructions name.\n- history {url, all?}: its versions, newest first, as the page's History panel numbers them: who changed which files when, notes, restores. open marks a newest version its author may still add to. A doc or a Sheet keeps its versions its own way.\n- open {url, panel?}: show it to the person in the computer's browser (or the app, when it shows pages), once its content is written. When your app has a built-in browser, open view_url there instead. panel \"share\" or \"export\" opens its Share panel or Export page for them.\n- call {url, name, args?}: run one of the type's actions (check, upload, ...). A long one answers {task, pending: true}; its result comes later as a message.\n- adopt {url | folder}: take over an artifact, or add an existing folder. Only when the person asks.\n- import {source}: make a local copy of an artifact shared to the web, from its copy link (https://…/a/<id>/copy) or its page link, or of a design canvas, a slide deck, a design system or a page shared on claude.ai (https://claude.ai/artifact/<id>), as an artifact of that type (design, slides, design-system or page).\n- share {url}: whether it is shared on the local network, and its links. Use cloud to publish to an authorized site, or open the Share panel for the person.\n- delete {url}: forget an artifact; its folder stays. Only when the person asks.",
+   "description": "Make and change artifacts: typed folders of files that open as live pages the person can view, edit, comment on and export. Actions:\n- quickstart {intent, type?}: call first for a new artifact. With type (or an intent that names a type exactly) it returns the call that creates it, the steps for this app and similar artifacts that already exist — and if type is not installed locally, searches the official marketplace (open-artifacts) and installs an exact match automatically. With any other intent it returns the catalog of installed templates and types plus uninstalled official_templates: choose one and call quickstart again with its type.\n- list {scope: \"mine\" | \"all\" | \"types\" | \"folders\", type?, query?}: find existing artifacts (each with its library_folder when it is in one), the installed types, or the person's library folders.\n- publish {type_url, title, folder?, open?}: create an artifact; the result carries its root folder and the type's instructions. publish {url, files, if_match?, check?}: write files when you have no file tools of your own. A page artifact also takes capabilities (on create or write): the runtime capabilities its page may use.\n- move {url, library_folder, from?}: file an artifact in a library folder (fld_..., from list scope \"folders\"), or at the top level (\"top\"). Only when the person asks.\n- read {url, path? | paths?, limit?, cursor?}: the artifact's record, files and actions, or some of its files with their sha256 (file listings page with limit and cursor). With at: the files as that version left them. read {type_url}: a type's instructions, before creating; with path (reference/<file>), one of the reference files those instructions name.\n- history {url, all?}: its versions, newest first, as the page's History panel numbers them: who changed which files when, notes, restores. open marks a newest version its author may still add to. A doc or a Sheet keeps its versions its own way.\n- open {url, panel?}: show it to the person in the computer's browser (or the app, when it shows pages), once its content is written. When your app has a built-in browser, open view_url there instead. panel \"share\" or \"export\" opens its Share panel or Export page for them.\n- call {url, name, args?}: run one of the type's actions (check, upload, ...). A long one answers {task, pending: true}; its result comes later as a message.\n- adopt {url | folder}: take over an artifact, or add an existing folder. Only when the person asks.\n- import {source}: make a local copy of an artifact shared to the web, from its copy link (https://…/a/<id>/copy) or its page link, or of a design canvas, a slide deck, a design system or a page shared on claude.ai (https://claude.ai/artifact/<id>), as an artifact of that type (design, slides, design-system or page).\n- share {url}: whether it is shared on the local network, and its links. Use cloud to publish to an authorized site, or open the Share panel for the person.\n- sync {url, answers?, mode?}: join this computer's copy of a published artifact with its site: sends what changed here, brings what changed there. Copies sync by themselves; call it when the person asks, before you rely on the site's newest version, or to answer the conflicts it lists.\n- delete {url}: forget an artifact; its folder stays. Only when the person asks.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -21,9 +21,10 @@
        "adopt",
        "import",
        "delete",
-       "share"
+       "share",
+       "sync"
       ],
-      "description": "What to do: quickstart, list, publish, move, read, history, open, call, adopt, import, delete or share. Omitted: publish."
+      "description": "What to do: quickstart, list, publish, move, read, history, open, call, adopt, import, delete, share or sync. Omitted: publish."
      },
      "intent": {
       "type": "string",
@@ -166,6 +167,22 @@
      "cloud": {
       "type": "string",
       "description": "share: publish the artifact to this cloud remote (its name, as `open-artifacts remote list` shows it). Requires agentMayPublish on that site or delegated sharing access."
+     },
+     "answers": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "additionalProperties": true
+      },
+      "description": "sync: [{path, use: \"mine\" | \"site\" | \"both\"}], one for each conflict the last sync listed, with a use its offers name: mine keeps this computer's file (also one you joined by hand at that path), site takes the site's, both keeps each as an item of its own."
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "local",
+       "live"
+      ],
+      "description": "sync: local works on the copy on this computer and syncs from time to time; live edits it on its site. Omitted: stays as it is. Only when the person asked."
      }
     }
    },
@@ -185,7 +202,8 @@
     "open": "ui",
     "delete": "remove",
     "adopt": "remove",
-    "share": "person"
+    "share": "person",
+    "sync": "write"
    },
    "remoteActions": [
     "publish",

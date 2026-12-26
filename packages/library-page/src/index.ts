@@ -8,6 +8,7 @@
  */
 export {
   type ChangelogReader,
+  type CopyApi,
   type ExternalStore,
   type FolderApi,
   type FolderCreateOptions,

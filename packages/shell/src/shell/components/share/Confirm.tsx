@@ -4,8 +4,8 @@
  * - A snapshot: what goes up and what stays here, that anyone with the link can view it, Allow copies, the terms;
  *   for an artifact made with a template, whether the share names it; for one whose type the service does not show,
  *   that it goes as a page with its type's page.
- * - Live: that the site keeps the original, who this computer is signed in as, a dashboard's data (only with the
- *   person's word), the artifact's type when the site lacks it, the terms.
+ * - Live: that this computer keeps a copy that syncs with the site, who it is signed in as, a dashboard's data (only
+ *   with the person's word), the artifact's type when the site lacks it, the terms.
  *
  * Share sends `shares.start`; nothing is sent before. Turning a share into the other way has its own box
  * ({@link ConvertConfirmBox}).

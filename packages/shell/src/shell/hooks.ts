@@ -1,11 +1,29 @@
 /** Derived values the Shell's components share. */
 
 import type { ArtifactRole, ArtifactView, CloudAgentView, ShellCloud } from '@openartifactsai/protocol';
+import { useEffect, useState } from 'react';
 import { cloudAgentBadge, mayAsk, roleOf } from '../lib/cloud.ts';
 import { t } from '../lib/i18n.ts';
 import { useDetailsHost } from './details-host.ts';
 import { agentNameIn, canOpenSession, isWorking, openableOwnerMode, ownerState, shownTitle, type OpenOwnerMode, type OwnerState } from './model.ts';
 import { useShell } from './store.ts';
+
+/** The time, read again every `every` ms and when the tab shows again, for words such as "5 minutes ago". */
+export function useNow(every = 30_000): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const tick = (): void => {
+      if (document.visibilityState !== 'hidden') setNow(Date.now());
+    };
+    const timer = setInterval(tick, every);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, [every]);
+  return now;
+}
 
 /** What the Shell calls the agent: the owner session's app's name for it, else the host's, else the boot's, else "Agent". */
 export function useAgentName(): string {

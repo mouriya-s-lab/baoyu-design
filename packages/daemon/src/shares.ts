@@ -57,6 +57,8 @@ import {
 } from '@openartifactsai/protocol';
 import { DATA_TYPE, type DataPublishStatus } from './data-refresh.ts';
 import type { LinkHub } from './link.ts';
+import { syncText, syncUnsettled } from './replica-text.ts';
+import type { Replicas } from './replica/types.ts';
 import type { SiteEntry, SiteRegistry } from './sites.ts';
 import type { ArtifactStore } from './store.ts';
 import type { WebShareHub } from './web-share.ts';
@@ -72,6 +74,8 @@ export interface SharesOptions {
   store: ArtifactStore;
   sites: SiteRegistry;
   link: LinkHub;
+  /** The local copies of published artifacts: how a live share stands while it is worked on here. */
+  replicas: Pick<Replicas, 'isLocal' | 'status' | 'sync'>;
   webShare: WebShareHub;
   /** The artifact's sharing on the network (throws `unsupported` when its type cannot). */
   local: (record: ArtifactRecord) => Promise<LocalShareAccess>;
@@ -337,7 +341,7 @@ export class Shares {
       });
     }
     if (record.remote) {
-      const status = this.o.link.artifactStatus(record.id);
+      const status = this.syncState(record);
       // Its access as the site last said it (no network here); a list never shows a link's token.
       const site = this.sites.siteIdOfRemote(record.remote.name);
       const entry = this.sites.get(site);
@@ -356,7 +360,7 @@ export class Shares {
         shared: flag ?? known?.shared ?? null,
         access: known?.access ?? 'restricted',
         ...(known?.role ? { role: known.role } : {}),
-        state: status?.lastError ? 'failed' : 'on',
+        state: status.lastError ? 'failed' : 'on',
       });
     }
     const order = this.sites.orderOf();
@@ -464,9 +468,48 @@ export class Shares {
     };
   }
 
+  /**
+   * How a live share stands with its site: the sync of its local copy, or, for an artifact edited on the site, what the
+   * link pushes and pulls. A copy whose sync waits for an answer counts as failed: nothing goes up until then.
+   */
+  syncState(record: ArtifactRecord): Pick<NonNullable<ShareSiteView['live']>, 'syncedAt' | 'lastSyncAt' | 'pending' | 'lastError' | 'code'> {
+    const known = record.remote?.syncedAt ?? null;
+    const copy = this.o.replicas.isLocal(record) ? this.o.replicas.status(record.id) : null;
+    if (copy) {
+      const conflict = copy.state === 'conflict';
+      return {
+        syncedAt: copy.syncedAt ?? known,
+        lastSyncAt: copy.syncedAt ?? known,
+        // Only how many files wait is known, not which: so many empty names.
+        pending: new Array<string>(copy.changes).fill(''),
+        lastError: conflict ? `Its sync waits for a choice: ${copy.conflicts.length === 1 ? 'a file' : `${copy.conflicts.length} files`} changed both here and on ${copy.siteName}.` : (copy.error?.message ?? null),
+        code: conflict ? 'conflict' : (copy.error?.code ?? null),
+      };
+    }
+    const status = this.o.link.artifactStatus(record.id);
+    return { syncedAt: known, lastSyncAt: status?.lastSyncAt ?? null, pending: status?.pending ?? [], lastError: status?.lastError ?? null, code: status?.code ?? null };
+  }
+
+  /**
+   * Before a live share's copy on the site goes, its local copy is synced, so nothing new there is lost. Refused while
+   * both sides' changes wait for a choice, and when the site cannot be read.
+   */
+  async syncBeforeLeaving(record: ArtifactRecord): Promise<void> {
+    if (!record.remote || !this.o.replicas.isLocal(record)) return;
+    const result = await this.o.replicas.sync(record.id, { reason: 'asked' });
+    const { status } = result;
+    if (status.state === 'conflict') {
+      throw new OpenArtifactsError('conflict', `${status.conflicts.length === 1 ? 'A file' : `${status.conflicts.length} files`} of the artifact changed both here and on ${status.siteName}, and its sync waits for a choice.`, {
+        status: 409,
+        fix: `Choose first, then try again: open-artifacts sync ${record.id} lists what to choose.`,
+      });
+    }
+    if (syncUnsettled(status)) throw new OpenArtifactsError('connect_failed', `Could not bring the latest version from ${status.siteName} first. ${syncText(result)}`, { fix: 'Try again once the artifact syncs.' });
+  }
+
   private liveTarget(record: ArtifactRecord, sharing: ShareView | null = null, siteName?: string): { target: ShareTarget; detail: NonNullable<ShareSiteView['live']> } | null {
     if (!record.remote) return null;
-    const status = this.o.link.artifactStatus(record.id);
+    const status = this.syncState(record);
     const data = record.type === DATA_TYPE ? this.o.dataStatus(record.id) : null;
     const autoPending = this.o.link.autoPending(record);
     // Its access as the site says it, where this computer may read it; else as a new publish starts there: restricted.
@@ -489,18 +532,14 @@ export class Shares {
         ...(caps.live ? { guests: sharing?.cloud?.signIn === undefined ? caps.live.guests !== false : !sharing.cloud.signIn } : {}),
         ...(this.converted(record) ? { redirectedFrom: record.share!.url } : {}),
         ...(locked ? { locked } : {}),
-        synced_at: record.remote.syncedAt,
-        pending: status?.pending.length ?? 0,
-        state: status?.lastError ? 'failed' : 'on',
-        ...(status?.lastError ? { error: { code: status.code ?? 'error', message: status.lastError } } : {}),
+        synced_at: status.syncedAt,
+        pending: status.pending.length,
+        state: status.lastError ? 'failed' : 'on',
+        ...(status.lastError ? { error: { code: status.code ?? 'error', message: status.lastError } } : {}),
       },
       detail: {
         view_url: record.remote.url,
-        syncedAt: record.remote.syncedAt,
-        lastSyncAt: status?.lastSyncAt ?? null,
-        pending: status?.pending ?? [],
-        lastError: status?.lastError ?? null,
-        code: status?.code ?? null,
+        ...status,
         dataPublish: data ? data.publish : null,
         ...(autoPending ? { autoPending: true } : {}),
       },
@@ -824,7 +863,7 @@ export class Shares {
         url: record.share!.url,
         ...(guests === false ? { guests: false } : {}),
         steps: [
-          `The artifact is published to ${entry.id} through Link: the site's copy becomes the original, and this folder a working copy that syncs with it.`,
+          `The artifact is published to ${entry.id} through Link; this folder stays, as a copy that syncs with it.`,
           `The snapshot link ${record.share!.url} redirects to the live artifact; its automatic updates stop.`,
           guests === false ? 'Only people signed in to the site can open it with the link.' : 'People with the link open the live artifact.',
         ],
@@ -1053,15 +1092,21 @@ export class Shares {
     const fail = (at: ShareConvertStep, step: string, error: unknown): OpenArtifactsError => {
       const e = error as OpenArtifactsError;
       const so = done.length ? ` Done: ${done.join('; ')}.` : ' Nothing was changed.';
-      return new OpenArtifactsError(e?.code ?? 'error', `Could not ${step}: ${message(error)}.${so} It is still live on ${entry.id}.`, {
+      return new OpenArtifactsError(e?.code ?? 'error', `Could not ${step}: ${message(error).replace(/\.$/, '')}.${so} It is still live on ${entry.id}.`, {
         status: e?.status ?? 502,
-        fix: `Run the same command again once that is fixed: open-artifacts share ${record.id} --site ${entry.id} --sync snapshot.`,
+        fix: `${e?.code === 'conflict' && at === 'pull' && e.fix ? `${e.fix} ` : ''}Run the same command again once that is fixed: open-artifacts share ${record.id} --site ${entry.id} --sync snapshot.`,
         current: { step: at, done: [...steps] } satisfies ShareConvertFailure,
       });
     };
-    await this.o.link.syncNow(record.id);
-    const synced = this.o.link.artifactStatus(record.id);
-    if (synced?.lastError) throw fail('pull', `bring the latest from ${entry.id}`, new OpenArtifactsError(synced.code ?? 'connect_failed', synced.lastError));
+    if (this.o.replicas.isLocal(record)) {
+      await this.syncBeforeLeaving(record).catch((error: unknown) => {
+        throw fail('pull', `bring the latest from ${entry.id}`, error);
+      });
+    } else {
+      await this.o.link.syncNow(record.id);
+      const synced = this.o.link.artifactStatus(record.id);
+      if (synced?.lastError) throw fail('pull', `bring the latest from ${entry.id}`, new OpenArtifactsError(synced.code ?? 'connect_failed', synced.lastError));
+    }
     done.push(`the latest was brought from ${entry.id}`);
     steps.push('pull');
     try {
@@ -1106,6 +1151,7 @@ export class Shares {
     if (!sync) throw this.notShared(record, entry);
     if (entry.id !== LOCAL_SITE) {
       if (sync === 'snapshot') await this.o.webShare.update(record.id);
+      else if (this.o.replicas.isLocal(record)) await this.o.replicas.sync(record.id, { reason: 'asked' });
       else await this.o.link.syncNow(record.id);
     }
     return { view: await this.view(record.id), site: entry.id, sync };
@@ -1242,13 +1288,14 @@ export class Shares {
         return {
           sync: 'live',
           done: (async () => {
+            await this.syncBeforeLeaving(record);
             this.starting.delete(record.id);
             await this.o.webShare.stop(record.id);
             return this.o.link.unpublish(this.o.store.require(record.id));
           })(),
         };
       }
-      return { sync: 'live', done: this.o.link.unpublish(record) };
+      return { sync: 'live', done: this.syncBeforeLeaving(record).then(() => this.o.link.unpublish(this.o.store.require(record.id))) };
     }
     if (record.share && this.snapshotSite(record) === entry.id) {
       this.starting.delete(record.id);

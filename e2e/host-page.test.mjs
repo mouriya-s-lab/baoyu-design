@@ -187,6 +187,9 @@ describe('a page artifact on the site in Chrome', { skip: skip() }, () => {
     const published = await cli(['publish', id]);
     assert.equal(published.code, 0, published.stdout + published.stderr);
     assert.equal(published.stdout.trim().split('\n')[0], `Published to cloud: ${app}/a/${id}`);
+    // Edited on the site from here on: what follows is about changes that travel at once.
+    const live = await cli(['sync', id, '--live']);
+    assert.equal(live.code, 0, live.stdout + live.stderr);
     // A second page, to show one page host cannot read another artifact.
     const second = await artifactTool({ action: 'publish', type_url: 'open-artifacts://type/page', title: 'Other page', open: 'never' });
     await artifactTool({ action: 'publish', url: second.url, files: { 'index.html': '<!doctype html><title>Other page</title><p>other</p>', 'secret.txt': 'other artifact' } });

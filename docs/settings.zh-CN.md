@@ -111,7 +111,7 @@ agent 用自己的文件工具写作品的文件。多数 agent 应用只让这�
 | `projects` | 不设 | 你对单个项目的设置，按项目文件夹：`{"~/code/shop": {"artifactsLocation": "home"}}`。由 `config set --local` 写入。这里的 `artifactsDir` 相对于项目的文件夹。 |
 
 其余的键（类型、信任的项目、站点、端口、运行时）各有自己的命令，见[自己做作品类型](custom-types.zh-CN.md)、
-[连接你的电脑和 Agent](connecting-agents.zh-CN.md) 和[运行时与更新](integrating/runtime.zh-CN.md)；`sharing`（作品分享到哪些站点、默认站点、是否允许分享到网上、自动分享）见
+[连接你的电脑和 Agent](connecting-agents.zh-CN.md) 和[运行时与更新](integrating/runtime.zh-CN.md)；`sharing`（作品分享到哪些站点、默认站点、是否允许分享到网上、自动分享、[本地副本](connecting-agents.zh-CN.md#什么时候同步)什么时候同步）见
 [把作品分享到网上](sharing.zh-CN.md#设置)；它取代的旧键 `share`、`cloud` 和 `remotes` 仍然会被读取。安装预设
 （`preset.json`）是另一回事：它在安装时给电脑指定站点，不设置这一页里的任何东西。
 
@@ -197,7 +197,9 @@ open-artifacts config set artifactsDir docs/artifacts --project   # 写进这个
 open-artifacts config unset artifactsLocation [--local | --project]
 ```
 
-- **键：**`artifactsLocation`、`artifactsDir`、`homeWorkspace`、`serverPort`、`agentAccess`、`sharing.enabled`、`sharing.defaultSite`、`sharing.autoShare`，旧的 `share.endpoint` 和 `share.enabled`（会写成取代它们的 `sharing` 键），`orca.wakeIdleAgents`、`orca.wakeLine`，`language`（[界面语言](library.zh-CN.md)：`en`、`zh-CN`、`pt-BR` 或 `ko`），`statistics`（[匿名统计](statistics.zh-CN.md)：`on` 或 `off`），以及 `templateAttribution`（使用模板时是否在作品元信息中注明 Open Artifacts 模板与开源链接：`on` 或 `off`）。`--project` 和 `--local` 只接受前两个。`sharing` 各键见[把作品分享到网上](sharing.zh-CN.md#设置)，`orca` 各键见[叫醒 Orca 终端里的 agent](#你的文件)；它们只有你自己的文件里才有。
+- **键：**`artifactsLocation`、`artifactsDir`、`homeWorkspace`、`serverPort`、`agentAccess`、`sharing.enabled`、`sharing.defaultSite`、`sharing.autoShare`、`sharing.sync`、`sharing.syncEvery`，旧的 `share.endpoint` 和 `share.enabled`（会写成取代它们的 `sharing` 键），`orca.wakeIdleAgents`、`orca.wakeLine`，`language`（[界面语言](library.zh-CN.md)：`en`、`zh-CN`、`pt-BR` 或 `ko`），`statistics`（[匿名统计](statistics.zh-CN.md)：`on` 或 `off`），以及 `templateAttribution`（使用模板时是否在作品元信息中注明 Open Artifacts 模板与开源链接：`on` 或 `off`）。`--project` 和 `--local` 只接受前两个。`sharing` 各键见[把作品分享到网上](sharing.zh-CN.md#设置)，`orca` 各键见[叫醒 Orca 终端里的 agent](#你的文件)；它们只有你自己的文件里才有。
+- **本地副本什么时候同步：**`sharing.sync` 是 `auto`（默认）或 `manual`；`sharing.syncEvery` 是 5 到 1440 之间的分钟数，0（默认）表示
+  不定时同步。它们针对你发布过的作品在[你电脑上的副本](connecting-agents.zh-CN.md#什么时候同步)。
 - **哪个项目：**当前文件夹所在的项目；`--workspace <dir>` 指定另一个。`--harness <name>` 让 `list` 和 `get` 按那个
   应用的会话来回答（`--harness claude-code`）。
 - `list` 给每个值一个 `source`：`local`（你，对这个项目）、`project`（项目的文件）、`user`（你）、`environment`、

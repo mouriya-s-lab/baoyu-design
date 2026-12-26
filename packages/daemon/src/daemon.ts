@@ -8,6 +8,7 @@
  * serve every other page.
  */
 
+import { isUtf8 } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { appendFileSync, copyFileSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, watch, writeFileSync, writeSync, closeSync, type Dirent, type FSWatcher } from 'node:fs';
@@ -162,6 +163,13 @@ import {
   parseProviderRef,
   type SampleLibraryEvent,
   type PageMcpLibraryEvent,
+  REPLICA_EVENT,
+  REPLICA_ROUTES,
+  REPLICA_TEXT_BYTES,
+  type ReplicaMode,
+  type ReplicaState,
+  type ReplicaStatus,
+  type ReplicaVersionText,
   type RecentSessionInfo,
   declaredMcpServers,
   type TypeApiSampleRequest,
@@ -197,7 +205,7 @@ import { IdleWaits } from './idle-wait.ts';
 import { Inbox } from './inbox.ts';
 import { linkedArtifacts, linkedRecord } from './linked-artifacts.ts';
 import { RequestLedger } from './requests.ts';
-import { LinkHub } from './link.ts';
+import { LinkHub, type RemoteArtifactStatus } from './link.ts';
 import { WebShareHub } from './web-share.ts';
 import { copyTypeFinder, keptOrigin } from './web-share-flatten.ts';
 import { sharePictures } from './web-share-pictures.ts';
@@ -258,7 +266,12 @@ import { remoteArchiveBytes, remoteErrorBody } from './remote-archive.ts';
 import { ownRuntime } from './client.ts';
 import { APP_PID_VARIABLE, startDaemonProcess } from '@openartifactsai/harness-kit';
 import { pidOf, whenProcessGone } from '@openartifactsai/server-sdk/child';
-import { configSet } from './config.ts';
+import { configSet, syncEveryOf, SYNC_EVERY_WORDS } from './config.ts';
+import { ReplicaService } from './replica/service.ts';
+import { mergeFiles } from './replica/merge/index.ts';
+import { ReplicaTriggers } from './replica-triggers.ts';
+import { conflictAnswersOf } from './replica-text.ts';
+import type { Replicas } from './replica/types.ts';
 import { agentMay, type PersonAct } from './agent-session.ts';
 import { loadSettings, saveSettings, saveSharingSettings, type SharingPatch } from './settings.ts';
 import { ArtifactStore, sessionKeyOf, userEditsAfter, type StoreChange } from './store.ts';
@@ -767,6 +780,8 @@ export interface DaemonOptions {
   orcaWake?: Pick<OrcaWakerOptions, 'program' | 'run' | 'env' | 'screen' | 'now' | 'setTimer' | 'clearTimer' | 'timing'>;
   /** Wakes an idle session by its harness profile's `nudge` (tests). Default {@link nudgeSession}. */
   nudge?: (target: SessionRef, payload: WakePayload) => void;
+  /** The service that syncs local copies of published artifacts (tests). */
+  replicas?: Replicas;
 }
 
 /** A resolved artifact page. */
@@ -870,6 +885,10 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
   private readonly workspaceFoldersOnly: boolean;
   /** Cloud remotes and the sync of what is published to them. */
   readonly link: LinkHub;
+  /** The local copies of published artifacts and their sync (`replica/`). */
+  readonly replicas: Replicas;
+  /** What tells that service of opened artifacts, ended turns and closed pages. */
+  private readonly replicaTriggers: ReplicaTriggers;
   private readonly titles: ArtifactTitles;
   /** Sharing artifacts to the web (the share service): the person's, never an agent tool's. */
   readonly webShare: WebShareHub;
@@ -1214,6 +1233,40 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
         unpublished: (record) => void this.data.unpublished(record),
       },
     });
+    this.replicas =
+      options.replicas ??
+      new ReplicaService({
+        hub: this.link,
+        store: this.store,
+        inbox: this.inbox,
+        settings: () => this.settings,
+        merge: mergeFiles,
+        typeOf: (record) => this.typeOf(record),
+        history: (record, action, args) => {
+          const type = this.typeOf(record);
+          if (!type?.entry || type.entry.kind === 'static' || !type.entry.actions || typeLocation(type).remote) throw new OpenArtifactsError('unsupported', `${record.type} keeps no version history here.`);
+          return this.servers.call(type, 'POST', `${TYPE_SERVER_ROUTES.actions}${encodeURIComponent(action)}`, { id: record.id, root: this.store.authorizedRoot(record), args }, undefined, ACTION_CALL_MS);
+        },
+        reopenPage: (record) => this.reopenPage(record),
+        pull: {
+          types: this.types,
+          workspace: () => this.settings.homeWorkspace ?? null,
+          place: (title) => {
+            const base = this.tools.resolveFolder(undefined, { harness: 'home', session: null, workspace: this.settings.homeWorkspace ?? null }, title);
+            let dest = base;
+            for (let n = 2; existsSync(dest); n++) dest = `${base}-${n}`;
+            return dest;
+          },
+        },
+        siteName: (remote) => {
+          const site = this.sites.get(this.sites.siteIdOfRemote(remote));
+          return site ? this.sites.view(site).name : null;
+        },
+        log,
+      });
+    // Only the Shells and the library page follow it: an adapter's session is told of a conflict by the service.
+    this.replicas.onStatus((status) => this.libraryEvent({ type: REPLICA_EVENT, id: status.id, status }));
+    this.replicaTriggers = new ReplicaTriggers({ replicas: () => this.replicas, store: this.store });
     this.webShare = new WebShareHub({
       store: this.store,
       settings: () => this.settings,
@@ -1240,7 +1293,7 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
         if (!type) throw new OpenArtifactsError('not_found', `The type ${record.type} is not installed.`);
         return this.servers.call<DataRefreshResult>(type, 'POST', `${TYPE_SERVER_ROUTES.actions}${encodeURIComponent(DATA_REFRESH_ACTION)}`, { id: record.id, root: this.store.authorizedRoot(record), args }, undefined, DATA_REFRESH_MS);
       },
-      sync: (id) => this.link.syncNow(id),
+      sync: async (id) => void (await (this.replicas.isLocal(this.store.get(id)) ? this.replicas.sync(id, { reason: 'asked' }) : this.link.syncNow(id))),
       owner: (record) => this.link.ownerName(record),
       log,
     });
@@ -1258,6 +1311,7 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
       store: this.store,
       sites: this.sites,
       link: this.link,
+      replicas: this.replicas,
       webShare: this.webShare,
       local: (record) => this.shareOf(record),
       localRefusal: (record) => {
@@ -1376,7 +1430,12 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
           if (seen) this.wake.deliverWaiting(id, owner).catch((error: unknown) => log(`wake ${id}: delivering what waited failed: ${(error as Error)?.message ?? error}`));
         },
       }),
-      touched: (caller, id) => this.harnesses?.touch(caller, id),
+      touched: (caller, id) => {
+        this.harnesses?.touch(caller, id);
+        this.replicaTriggers.worked(caller, id);
+      },
+      replicas: this.replicas,
+      setReplicaMode: (id, mode) => this.setReplicaMode(id, mode),
       replyRequest: (id, threadId, text, opts) => this.requests.reply(id, threadId, text, opts)?.id ?? null,
       handOff: (id, owner, how) => this.wake.handOff(id, owner, how),
       importShared: async (source, how) => {
@@ -1431,7 +1490,10 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
       tools: this.tools,
       inbox: this.inbox,
       pollTook: (key, messages) => this.requests.taken(messages, key),
-      turnEnded: (session) => this.requests.turnEnded(turnKeysOf(session)),
+      turnEnded: (session) => {
+        this.requests.turnEnded(turnKeysOf(session));
+        this.replicaTriggers.turnEnded(turnKeysOf(session));
+      },
       log,
       browse,
       openInDesktop: () => this.settings.openInDesktop === true,
@@ -1458,6 +1520,7 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
     this.store.on('changed', (record: StoreChange) => {
       if (record.removed) {
         this.closePage(record);
+        this.replicaTriggers.removed(record.id);
         // A deleted artifact's permissions go with it (grants.json); one put back asks again.
         if (this.models.forget(record.id)) this.log(`sample: forgot the model permissions of the deleted artifact ${record.id}`);
         this.pageMcp.forget(record.id);
@@ -1466,7 +1529,10 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
         this.webShare.removed(record.id);
         this.shares.removed(record.id);
         this.folderShares.trashed(record.id);
-      } else this.webShare?.recordChanged(record);
+      } else {
+        this.webShare?.recordChanged(record);
+        this.replicaTriggers.settle(record.id);
+      }
       this.broadcast({ type: 'artifacts/changed', id: record.id, ...(record.removed ? { removed: true } : {}) });
     });
     this.folders.on('changed', () => this.broadcast({ type: 'folders/changed' }));
@@ -1519,10 +1585,32 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
     return `http://127.0.0.1:${this.port}`;
   }
 
-  /** The Shell address of an artifact: its cloud address once it is published. */
+  /**
+   * The Shell address of an artifact, where it is worked on: on its site once it is published, or here while this
+   * computer keeps a local copy of it. The address to give other people is always the site's (`record.remote.url`).
+   */
   viewUrl(id: string, req?: IncomingMessage): string {
     const origin = req && this.ownerRequests.has(req) ? this.ownerAccess.origin : this.origin;
-    return this.store.get(id)?.remote?.url ?? `${origin}/a/${id}`;
+    return this.siteOf(this.store.get(id))?.url ?? `${origin}/a/${id}`;
+  }
+
+  /** Where a published artifact is edited on its site; `null` for one that is not published, or worked on here. */
+  private siteOf(record: ArtifactRecord | null | undefined): NonNullable<ArtifactRecord['remote']> | null {
+    return record?.remote && !this.replicas.isLocal(record) ? record.remote : null;
+  }
+
+  /** One published artifact in `remotes`: a local copy stands as its own sync does, not as the link's. */
+  private copyStanding(artifact: RemoteArtifactStatus): RemoteArtifactStatus & { mode?: 'local'; state?: ReplicaState } {
+    const record = this.store.get(artifact.id);
+    if (!record || !this.replicas.isLocal(record)) return artifact;
+    const { code, ...standing } = this.shares.syncState(record);
+    const state = this.replicas.status(record.id)?.state;
+    return { ...artifact, ...standing, code: code as RemoteArtifactStatus['code'], mode: 'local', ...(state ? { state } : {}) };
+  }
+
+  /** Changes how a published artifact is worked on. One turned `live` from a local copy becomes one again by itself. */
+  private setReplicaMode(id: string, mode: ReplicaMode): Promise<ReplicaStatus> {
+    return this.replicas.setMode(id, mode, mode === 'live' && this.replicas.isLocal(this.store.get(id)) ? { returnsToLocal: true } : undefined);
   }
 
   /** Embedding and view context (`harness-embed.ts`, `harness-view.ts`): where their answers come from. */
@@ -1536,7 +1624,7 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
         running: this.servers.running(),
       }),
     );
-    // A view loads the local Shell, also for a published artifact.
+    // A view loads the local Shell, also for an artifact edited on its site.
     this.harnesses.embed.setShellUrl((id) => `${this.origin}/a/${id}`);
     // An artifact of a remote type: host.open says where its page comes from, for the host to decide.
     // `view.open`: only this daemon's own artifacts, by its own addresses.
@@ -1553,12 +1641,12 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
     });
     this.harnesses.contexts.configure({
       record: (url) => this.store.require(url),
-      // The agent's way to the type's `context` action: its host for a published artifact, else its server.
+      // The agent's way to the type's `context` action: its host for an artifact edited there, else its server.
       context: async (view) => {
         const record = this.store.require(view.id);
         const type = this.typeOf(record);
         if (!type?.entry || type.entry.kind === 'static' || !type.entry.actions) return null;
-        if (this.link.forwards(record, type, 'context')) return this.link.call(record, 'context', {}, 'read');
+        if (this.siteOf(record) && this.link.forwards(record, type, 'context')) return this.link.call(record, 'context', {}, 'read');
         const actions = await this.servers.actions(type, { start: true });
         if (!actions?.some((a) => a.name === 'context')) return null;
         await this.openPage(record);
@@ -1811,7 +1899,7 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
   private idleForSwitch(): boolean {
     if (this.closed || this.pages.size > 0 || this.toolCalls > 0 || this.tasks.size > 0 || this.send.busy()) return false;
     for (const entry of this.acting.values()) if (entry.running > 0) return false;
-    return !this.link.busy();
+    return !this.link.busy() && !this.replicas.busy();
   }
 
   /** Whether page writes on the artifact now come from the agent's action. */
@@ -1887,7 +1975,7 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
     this.runtime.tick(now);
     if (this.closed) return;
     if (!this.idleMs || this.ownerAccess.origin) return;
-    const busy = this.harnesses.connections.size > 0 || this.mcpSampling.busy() || this.pages.size > 0 || this.eventClients.size > 0 || this.typeEventClients.size > 0 || this.link.busy() || this.webShare.busy() || this.send.busy();
+    const busy = this.harnesses.connections.size > 0 || this.mcpSampling.busy() || this.pages.size > 0 || this.eventClients.size > 0 || this.typeEventClients.size > 0 || this.link.busy() || this.replicas.busy() || this.webShare.busy() || this.send.busy();
     if (busy) this.lastActivity = Date.now();
     else if (Date.now() - this.lastActivity > this.idleMs) {
       this.close('idle');
@@ -1919,6 +2007,8 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
     this.servers.closeAll();
     for (const id of [...this.watchers.keys()]) this.unwatch(id);
     for (const stop of [...this.pendingOpens.values()]) stop();
+    this.replicaTriggers.close();
+    this.replicas.close();
     this.link.close();
     this.webShare.close();
     this.folderShares.close();
@@ -1965,9 +2055,9 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
    * Sends an event to the Library event streams only: the Shells and the home page, not adapters or type servers. A
    * page's model use (`grant/ask`, `grant/answered`, `sample/used`) goes this way: the question is the person's to
    * answer, so it is not handed to the agent apps. So is where an upload to the share service stands (`webshare/*`), or
-   * a send to another service (`send/*`).
+   * a send to another service (`send/*`), and how a published artifact's local copy stands (`artifacts/sync`).
    */
-  libraryEvent(event: SampleLibraryEvent | PageMcpLibraryEvent | SendLibraryEvent | Extract<LibraryEvent, { type: 'media/used' | 'webshare/progress' | 'webshare/account' | 'folders/progress' }>): void {
+  libraryEvent(event: SampleLibraryEvent | PageMcpLibraryEvent | SendLibraryEvent | Extract<LibraryEvent, { type: 'media/used' | 'webshare/progress' | 'webshare/account' | 'folders/progress' | typeof REPLICA_EVENT }>): void {
     const line = `data: ${JSON.stringify(event)}\n\n`;
     for (const res of this.eventClients) res.write(line);
   }
@@ -2059,6 +2149,11 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
     const target = await this.namedTarget(req.headers.host);
     if (target === 'static') return this.staticEntry(req, res, this.frameIdOf(req.headers.host)!, new URL(req.url ?? '/', 'http://local'));
     if (!target) return this.notFound(req, res);
+    // The page's event stream: the page is open until it ends.
+    if (req.method === 'GET' && /\btext\/event-stream\b/.test(String(req.headers.accept ?? ''))) {
+      const ended = this.replicaTriggers.stream(req.headers.host, req.url);
+      if (ended) res.on('close', ended);
+    }
     proxyRequest(req, res, target);
   }
 
@@ -2069,6 +2164,8 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
       socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       return;
     }
+    const ended = this.replicaTriggers.stream(req.headers.host, req.url);
+    if (ended) socket.on('close', ended);
     proxyUpgrade(req, socket, head, target);
   }
 
@@ -2587,9 +2684,11 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }).end(`No artifact ${id}.`);
       return;
     }
-    // A published artifact is edited on its host: one editable page, not two. Offline, the working copy shows here.
-    if (found.remote && this.link.reachable(found.remote.name)) {
-      res.writeHead(302, { Location: found.remote.url, 'Cache-Control': 'no-store' }).end();
+    // An artifact edited on its host has one editable page, not two. Offline, the working copy shows here. One with a
+    // local copy is edited here.
+    const site = this.siteOf(found);
+    if (site && this.link.reachable(site.name)) {
+      res.writeHead(302, { Location: site.url, 'Cache-Control': 'no-store' }).end();
       return;
     }
     const record = this.touchOpened(found);
@@ -2623,6 +2722,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
 
   /** Opened in the Shell or from a list: when (the record's `updatedAt` stays). */
   private touchOpened(record: ArtifactRecord): ArtifactRecord {
+    this.replicaTriggers.opened(record.id);
     try {
       return this.store.update(record.id, { openedAt: new Date().toISOString(), updatedAt: record.updatedAt });
     } catch {
@@ -3006,7 +3106,8 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     if (!record || record.id === asker.id) throw new OpenArtifactsError('not_found', 'The link names no other artifact on this computer.');
     const size = pictureSize(request);
     // Its page is on its host, where the browser that takes the picture is not signed in.
-    if (record.remote && this.link.reachable(record.remote.name)) throw new OpenArtifactsError('unsupported', 'A published artifact is not pictured on this computer.');
+    const site = this.siteOf(record);
+    if (site && this.link.reachable(site.name)) throw new OpenArtifactsError('unsupported', 'A published artifact is not pictured on this computer.');
     const chrome = pictureChrome();
     return this.cardPictures.take(cardAddress(record, link), size, (page) => snapshotPageAndRead(chrome, page), gone);
   }
@@ -3040,6 +3141,31 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     const ok = nudgeReady(target.harness);
     this.nudgeChecks.set(target.harness, { at: now, ok });
     return ok;
+  }
+
+  /** How a published artifact's copy here stands; `not_found` for one that is not published. */
+  private replicaStatusOf(record: ArtifactRecord): ReplicaStatus {
+    const status = this.replicas.status(record.id);
+    if (!status) throw new OpenArtifactsError('not_found', `${artifactUrl(record.id)} is not published to a site: it is only on this computer.`);
+    return status;
+  }
+
+  /** One version of a file whose sync waits for an answer. Only a conflict's own files are read, by the path it has. */
+  private conflictVersion(record: ArtifactRecord, path: string, side: string): ReplicaVersionText {
+    if (side !== 'base' && side !== 'local' && side !== 'site') throw new OpenArtifactsError('invalid_argument', 'side: base, local or site.');
+    const file = this.replicaStatusOf(record).conflicts.find((conflict) => conflict.path === path)?.files[side];
+    const root = this.store.authorizedRoot(record);
+    const gone = (): OpenArtifactsError => new OpenArtifactsError('not_found', `No ${side} version of ${path || 'that file'} waits for an answer.`, { status: 404 });
+    if (!file) throw gone();
+    let bytes: Buffer;
+    try {
+      bytes = readFileSync(new WorkspaceDirectory(root).resolve(join(root, file)));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') throw gone();
+      throw error;
+    }
+    const text = bytes.length <= REPLICA_TEXT_BYTES && isUtf8(bytes) && !bytes.includes(0) ? bytes.toString('utf8') : null;
+    return { text, bytes: bytes.length };
   }
 
   /** One artifact as lists show it. */
@@ -3095,7 +3221,16 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
       shared: shares.some((target) => target.site === LOCAL_SITE && target.shared),
       shares,
       open: this.pages.has(record.id),
-      remote: record.remote ? { name: record.remote.name, host: record.remote.host, url: record.remote.url, syncedAt: record.remote.syncedAt } : null,
+      remote: record.remote
+        ? {
+            name: record.remote.name,
+            host: record.remote.host,
+            url: record.remote.url,
+            syncedAt: record.remote.syncedAt,
+            ...(record.remote.mode ? { mode: record.remote.mode } : {}),
+            ...(record.remote.returnsToLocal ? { returnsToLocal: true as const } : {}),
+          }
+        : null,
       // Where a reader opens it: its own link (also when it was shared through a shared folder).
       webShare: record.share
         ? { url: record.share.url, endpoint: record.share.endpoint, updated_at: record.share.updated_at, auto: record.share.auto, allow_copy: record.share.allow_copy }
@@ -3880,6 +4015,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
       }
     }
     this.pages.set(record.id, { ...out, lastUsed: Date.now() });
+    this.replicaTriggers.pageAt(record.id, out.page);
     return out;
   }
 
@@ -3963,6 +4099,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     }
     const page = this.pages.get(id);
     if (page) page.lastUsed = Date.now();
+    this.replicaTriggers.seen(id, PAGE_IDLE_MS);
     let rel: string;
     try {
       rel = decodeURIComponent(url.pathname);
@@ -4255,7 +4392,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         const asker = theirs(request.id);
         const record = systemSourceOf(this.store, asker.root, typeof request.source === 'string' ? request.source : '');
         const answer: TypeApiSystemSource = record
-          ? { found: true, url: artifactUrl(record.id), title: record.title, root: record.root, view_url: this.viewUrl(record.id), ...(asker.remote ? { published: true } : {}) }
+          ? { found: true, url: artifactUrl(record.id), title: record.title, root: record.root, view_url: this.viewUrl(record.id), ...(this.siteOf(asker) ? { published: true } : {}) }
           : { found: false };
         return sendJson(res, 200, answer);
       }
@@ -4283,8 +4420,11 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         };
         return sendJson(res, 200, answer);
       }
-      case TYPE_API_ROUTES.presence:
-        return sendJson(res, 200, this.presenceOf(theirs(url.searchParams.get('id'))));
+      case TYPE_API_ROUTES.presence: {
+        const record = theirs(url.searchParams.get('id'));
+        this.replicaTriggers.seen(record.id);
+        return sendJson(res, 200, this.presenceOf(record));
+      }
       case TYPE_API_ROUTES.quiet: {
         // The agent's work on the artifact stopped. A session whose turns the daemon hears end (its adapter is
         // attached, or its harness runs a hook when the agent stops) is settled by that, not by this.
@@ -4322,6 +4462,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
           const at = new Date().toISOString();
           patch.lastUserEditAt = at;
           if (paths.length) patch.userEdits = userEditsAfter(record, paths, at);
+          this.replicas.edited(record.id, paths);
         }
         if (Object.keys(patch).length) this.store.update(record.id, patch);
         this.broadcast({ type: 'artifacts/changed', id: record.id, author, paths });
@@ -5069,7 +5210,9 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         const said: string[] = [];
         if (typeof body.site === 'string' && body.site) {
           const entry = sites.require(body.site);
-          if (body.autoShare !== undefined) throw new OpenArtifactsError('invalid_argument', 'autoShare is a setting of sharing as a whole: send it without site.');
+          for (const key of ['autoShare', 'sync', 'syncEvery'] as const) {
+            if (body[key] !== undefined) throw new OpenArtifactsError('invalid_argument', `${key} is a setting of sharing as a whole: send it without site.`);
+          }
           if (body.stopShares !== undefined && typeof body.stopShares !== 'boolean') throw new OpenArtifactsError('invalid_argument', 'stopShares: true or false.');
           if (body.stopShares === true && body.enabled !== false) throw new OpenArtifactsError('invalid_argument', 'stopShares goes with enabled: false.');
           // Stopped first, while the site is on: what could not be stopped is said, and the site is turned off all the same.
@@ -5094,6 +5237,17 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
           if (body.autoShare !== 'auto' && body.autoShare !== 'manual') throw new OpenArtifactsError('invalid_argument', 'autoShare: auto or manual.');
           patch.autoShare = body.autoShare;
           said.push(`automatic sharing ${body.autoShare === 'auto' ? 'on' : 'off'}`);
+        }
+        if (body.sync !== undefined) {
+          if (body.sync !== 'auto' && body.sync !== 'manual') throw new OpenArtifactsError('invalid_argument', 'sync: auto or manual.');
+          patch.sync = body.sync;
+          said.push(`local copies sync ${body.sync === 'auto' ? 'by themselves' : 'only when asked'}`);
+        }
+        if (body.syncEvery !== undefined) {
+          const minutes = syncEveryOf(body.syncEvery);
+          if (minutes === null) throw new OpenArtifactsError('invalid_argument', `syncEvery: ${SYNC_EVERY_WORDS}.`);
+          patch.syncEvery = minutes;
+          said.push(minutes ? `sites checked every ${minutes} minutes` : 'no background check of sites');
         }
         if (Object.keys(patch).length) this.saveSharing(patch);
         if (said.length) this.log(`audit: ${said.join(', ')}, asked by ${who()}`);
@@ -5233,6 +5387,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         if (!get) throw new OpenArtifactsError('invalid_argument', `${R.boot} is a read (GET).`);
         const record = this.store.require(url.searchParams.get('id'));
         this.shellsServed.add(record.id);
+        this.replicaTriggers.opened(record.id);
         return sendJson(res, 200, await this.shellBoot(record, req, { reuse: url.searchParams.get('fresh') !== '1' }));
       }
       case R.types: {
@@ -6284,6 +6439,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
             this.requests.turnEnded(keys, typeof body.reply === 'string' ? body.reply : null);
             for (const key of keys) this.idleWaits.turnEnded(key);
             this.harnesses.hookStopped(keys);
+            this.replicaTriggers.turnEnded(keys);
           }
         }
         return sendJson(res, 200, { messages });
@@ -6317,7 +6473,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         return sendJson(res, 200, { session });
       }
       case 'remotes':
-        return sendJson(res, 200, { remotes: this.link.status(), cloud: this.link.cloudStatus(), ...(this.link.presetProblem ? { presetProblem: this.link.presetProblem } : {}) });
+        return sendJson(res, 200, { remotes: this.link.status().map((remote) => ({ ...remote, artifacts: remote.artifacts.map((artifact) => this.copyStanding(artifact)) })), cloud: this.link.cloudStatus(), ...(this.link.presetProblem ? { presetProblem: this.link.presetProblem } : {}) });
       case 'cloud.settings': {
         // A person's choice (the CLI's `remote default` / `remote auto`, the Share panel): never an agent tool.
         const body = await readJsonBody<{ default: string | null; publish: 'auto' | 'manual' }>(req);
@@ -6410,6 +6566,8 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
           id: next.id,
           remote: next.remote?.name,
           view_url: next.remote?.url,
+          // Where the person goes on working on it: a whole copy stays on this computer.
+          ...(this.replicas.isLocal(next) ? { local_url: this.viewUrl(next.id) } : {}),
           ...(adopted ? { adopted: { type: next.type, title: next.title, root: next.root } } : {}),
           ...(data ? { data: { live: data.live, publish: data.publish || confirmsData } } : {}),
         });
@@ -6438,9 +6596,49 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         const record = this.store.require(body.id ?? body.url);
         const from = record.remote?.name;
         if (this.agentDenied(req, 'unpublish', from)) throw new OpenArtifactsError('not_granted', 'This agent session may not unpublish from that site.');
+        // Nothing changed here since the last sync, nor anything new there, is lost with the site's copy.
+        await this.shares.syncBeforeLeaving(record);
         const next = await this.link.unpublish(record);
         this.log(`audit: unpublished ${next.id} from ${from}, asked by ${this.askedBy(req, name)}`);
         return sendJson(res, 200, { url: artifactUrl(next.id), id: next.id, view_url: this.viewUrl(next.id) });
+      }
+      // `REPLICA_ROUTES.status` (GET) and `.sync` (POST) are one name.
+      case REPLICA_ROUTES.sync: {
+        if (get) return sendJson(res, 200, this.replicaStatusOf(this.store.require(url.searchParams.get('id'))));
+        const body = await readJsonBody<{ id: string; url: string; answers: unknown }>(req);
+        const record = this.store.require(body.id ?? body.url);
+        this.replicaStatusOf(record);
+        const answers = conflictAnswersOf(body.answers);
+        const result = await this.replicas.sync(record.id, { reason: 'asked', ...(answers.length ? { answers } : {}) });
+        if (answers.length) this.log(`audit: answered ${answers.map(({ path, use }) => `${path} with ${use}`).join(', ')} in the sync of ${record.id} with ${result.status.site}, asked by ${this.askedBy(req, name)}`);
+        return sendJson(res, 200, result);
+      }
+      case REPLICA_ROUTES.mode: {
+        if (get) throw new OpenArtifactsError('invalid_argument', `${REPLICA_ROUTES.mode} is a POST.`, { status: 405 });
+        const body = await readJsonBody<{ id: string; url: string; mode: unknown }>(req);
+        const record = this.store.require(body.id ?? body.url);
+        const before = this.replicaStatusOf(record);
+        if (body.mode !== 'local' && body.mode !== 'live') throw new OpenArtifactsError('invalid_argument', 'mode: local or live.');
+        const status = await this.setReplicaMode(record.id, body.mode).catch((error: unknown) => {
+          // Why this artifact cannot be a local copy is about the request, not the library's state (REPLICA_ROUTES).
+          if (error instanceof OpenArtifactsError && error.code === 'unsupported') throw new OpenArtifactsError(error.code, error.message, { ...(error.fix ? { fix: error.fix } : {}), status: 400 });
+          throw error;
+        });
+        if (status.mode !== before.mode) this.log(`audit: ${record.id} is edited on ${status.mode === 'local' ? 'this computer' : status.site} now, asked by ${this.askedBy(req, name)}`);
+        return sendJson(res, 200, status);
+      }
+      case REPLICA_ROUTES.version: {
+        if (!get) throw new OpenArtifactsError('invalid_argument', `${REPLICA_ROUTES.version} is a read (GET).`, { status: 405 });
+        const record = this.store.require(url.searchParams.get('id'));
+        return sendJson(res, 200, this.conflictVersion(record, url.searchParams.get('path') ?? '', url.searchParams.get('side') ?? ''));
+      }
+      case REPLICA_ROUTES.pull: {
+        if (get) throw new OpenArtifactsError('invalid_argument', `${REPLICA_ROUTES.pull} is a POST.`, { status: 405 });
+        const { link } = await readJsonBody<{ link: unknown }>(req);
+        if (typeof link !== 'string' || !link.trim()) throw new OpenArtifactsError('invalid_argument', "link: the address of one of the person's own artifacts on a connected site.");
+        const { id, created } = await this.replicas.pull(link.trim());
+        if (created) this.log(`audit: made a local copy ${id} of a published artifact, asked by ${this.askedBy(req, name)}`);
+        return sendJson(res, 200, { id, url: artifactUrl(id), view_url: this.viewUrl(id), created });
       }
       case R.runtimeStatus: {
         if (!get) throw new OpenArtifactsError('invalid_argument', `${R.runtimeStatus} is a read (GET).`);

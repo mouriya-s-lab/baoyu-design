@@ -125,6 +125,9 @@ export interface SharingPatch {
   /** `''` clears the default for good: the older `cloud.default` is not read for it any more. */
   defaultSite?: string | null;
   autoShare?: 'manual' | 'auto' | null;
+  /** Whether local copies of published artifacts sync by themselves, and how often sites are also checked. */
+  sync?: 'auto' | 'manual' | null;
+  syncEvery?: number | null;
   /** By site name: a site's keys (each `null` removes it), or `null` to forget the site's entry. */
   sites?: Record<string, { [K in keyof SiteSettings]?: SiteSettings[K] | null } | null>;
   /**
@@ -142,7 +145,7 @@ export interface SharingPatch {
 export function saveSharingSettings(patch: SharingPatch): void {
   const saved = readJson<Partial<OpenArtifactsSettings> | null>(files.settings(), {}) ?? {};
   const sharing: Record<string, unknown> = isObject(saved.sharing) ? { ...saved.sharing } : {};
-  for (const key of ['enabled', 'defaultSite', 'autoShare'] as const) {
+  for (const key of ['enabled', 'defaultSite', 'autoShare', 'sync', 'syncEvery'] as const) {
     const value = patch[key];
     if (value === null) delete sharing[key];
     else if (value !== undefined) sharing[key] = value;

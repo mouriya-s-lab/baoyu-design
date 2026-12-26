@@ -20,7 +20,9 @@ import {
   type PeerNames,
   TYPE_PUBLISHER_HEADER,
   type LinkArtifact,
+  type LinkArtifactSummary,
   type LinkArtifactsResult,
+  type LinkChanges,
   LINK_FOLDER_ROUTES,
   type FolderShareRequest,
   type FolderShareView,
@@ -66,11 +68,17 @@ export interface StoredRemote {
   expiresAt: string | null;
   /** The last `link.events` event this daemon handled and acknowledged. */
   lastEventId: string | null;
+  /** Where `link.changes` left off for the local copies of its artifacts (`replica/`); absent before the first time. */
+  changesCursor?: string;
+  /** Events handled whose acknowledgement the site has not taken yet: not handled again after a restart. */
+  handledEvents?: string[];
   addedAt: string;
   /** Added from an install-time preset (`OPEN_ARTIFACTS_REMOTE`, `preset.json`) rather than by a person. */
   preset?: boolean;
   /** SHA-256 of the preset token last tried for it: the same token is never sent twice (a refresh token works once). */
   presetToken?: string;
+  /** A person approved this computer there: it is not (or no longer) signed in by a preset's token alone. */
+  approved?: boolean;
 }
 
 interface RemotesFileShape {
@@ -423,6 +431,13 @@ export function tokenFields(token: LinkToken, now = Date.now()): Pick<StoredRemo
   };
 }
 
+/**
+ * What a sign-in of `user` does not keep of the remote's last one: where the changes of the account before it left off.
+ */
+export function signedInAs(existing: StoredRemote | null, user: LinkUser): Partial<StoredRemote> {
+  return existing?.user && existing.user.id !== user.id ? { changesCursor: undefined, handledEvents: undefined } : {};
+}
+
 /** Options of one {@link LinkClient.request}. */
 export interface LinkRequest {
   method?: 'GET' | 'POST';
@@ -688,8 +703,27 @@ export class LinkClient {
     return this.json<Record<string, never>>(LINK_ROUTES.capabilities, { method: 'POST', json: { id, capabilities } });
   }
 
-  writeFiles(id: string, writes: LinkWrite[]): Promise<LinkFilesResult> {
-    return this.json<LinkFilesResult>(LINK_ROUTES.files, { method: 'POST', json: { id, writes }, timeoutMs: 300_000 });
+  /** `atomic`: everything or nothing is written, on a host whose `hello` says `features.sync`. */
+  writeFiles(id: string, writes: LinkWrite[], atomic = false): Promise<LinkFilesResult> {
+    return this.json<LinkFilesResult>(LINK_ROUTES.files, { method: 'POST', json: { id, writes, ...(atomic ? { atomic: true } : {}) }, timeoutMs: 300_000 });
+  }
+
+  /** `link.changes`: what is new for this computer, on a host whose `hello` says `features.sync`. */
+  changes(since: string | undefined, after: string | null): Promise<LinkChanges> {
+    return this.json<LinkChanges>(LINK_ROUTES.changes, { query: { since, after: after ?? undefined } });
+  }
+
+  /** The person's own artifacts there, without their files. */
+  async artifacts(): Promise<LinkArtifactSummary[]> {
+    const { artifacts } = await this.json<LinkArtifactsResult>(LINK_ROUTES.artifacts);
+    return Array.isArray(artifacts) ? artifacts : [];
+  }
+
+  /** `link.export`: one of the person's own artifacts as a zip. */
+  async export(id: string): Promise<Uint8Array> {
+    const response = await this.request(LINK_ROUTES.export, { query: { id }, timeoutMs: 300_000 });
+    if (!response.ok) throw await hostError(response, `${this.name} export`);
+    return new Uint8Array(await response.arrayBuffer());
   }
 
   /**
@@ -710,9 +744,12 @@ export class LinkClient {
     return readSse(response.body);
   }
 
-  /** `link.ack`. `follows`: this daemon goes on to say where the requests of these events stand ({@link requests}). */
-  async ack(ids: string[], follows = false): Promise<void> {
-    await this.json<unknown>(LINK_ROUTES.ack, { method: 'POST', json: { ids, ...(follows ? { follows: true } : {}) } });
+  /**
+   * `link.ack`. `follows`: this daemon goes on to say where the requests of these events stand ({@link requests}).
+   * `skip`: events of artifacts that are not here, on a host whose `hello` says `features.sync`.
+   */
+  async ack(ids: string[], follows = false, skip: string[] = []): Promise<void> {
+    await this.json<unknown>(LINK_ROUTES.ack, { method: 'POST', json: { ids, ...(follows ? { follows: true } : {}), ...(skip.length ? { skip } : {}) } });
   }
 
   /** `link.requests`: where requests the host sent stand here, on a host whose `hello` says `features.requests`. */

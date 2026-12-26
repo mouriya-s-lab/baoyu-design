@@ -96,8 +96,8 @@ export async function handleRoomCall(room: ArtifactRoom, host: RoomCallHost, req
       }
       case 'files': {
         await room.ready(id);
-        const body = (await request.json()) as { writes: LinkWrite[]; author: string };
-        return Response.json(await room.writeFiles(body.writes, body.author));
+        const body = (await request.json()) as { writes: LinkWrite[]; author: string; atomic?: boolean };
+        return Response.json(await room.writeFiles(body.writes, body.author, { atomic: body.atomic === true }));
       }
       case 'create': {
         const body = (await request.json()) as { type: string; title: string; typeUid?: unknown; typeSource?: unknown };
@@ -232,8 +232,8 @@ export class RoomClient {
     }
   }
 
-  async writeFiles(writes: LinkWrite[], author: string): Promise<LinkWriteResult[]> {
-    return (await this.call('files', { method: 'POST', json: { writes, author } })).json() as Promise<LinkWriteResult[]>;
+  async writeFiles(writes: LinkWrite[], author: string, options: { atomic?: boolean } = {}): Promise<LinkWriteResult[]> {
+    return (await this.call('files', { method: 'POST', json: { writes, author, ...(options.atomic ? { atomic: true } : {}) } })).json() as Promise<LinkWriteResult[]>;
   }
 
   /**

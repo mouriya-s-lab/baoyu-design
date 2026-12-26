@@ -70,6 +70,7 @@ import {
 import { createArtifactFiles } from '@openartifactsai/host/files';
 import { bridgeRequest, HEARTBEAT_MS } from './bridge/http.ts';
 import { deferredSocket, type WebSocketPairFactory, type WorkersWebSocket } from './bridge/ws.ts';
+import { RoomChanges } from './room-changes.ts';
 import { mount, mountAssets, type Unmount } from './fs/mounts.ts';
 import type { StorageCounters, Usage } from './fs/backend.ts';
 import type { SqlBackend, SyncStorage } from './fs/sql.ts';
@@ -137,6 +138,11 @@ export interface RoomHost {
   dataRefresh?(artifactId: string, viewer: Viewer, request: { queries?: string[] }): Promise<{ online: boolean }>;
   /** The type server's daemon calls (wake, presence, touch) for this artifact. */
   typeApi: TypeApiLike;
+  /**
+   * Files of the artifact changed and nothing else says so in the catalog (`Catalog.noteChange`; `room-changes.ts`).
+   * `since` (ISO): only when it got no change number at or after that time. Absent: the site keeps none.
+   */
+  noteChange?(artifactId: string, options?: { since?: string }): Promise<unknown>;
   /** The agent's presence changed (the hub said so): forget what was kept about it before the pages ask again. */
   presenceChanged?(artifactId: string): void;
   /** The artifact was closed for being idle (nothing open in the room): stop telling the room of anything. */
@@ -156,7 +162,7 @@ export interface RoomHost {
 
 /** A Durable Object's state, as far as a room uses it (with the WebSocket Hibernation API where the platform has it). */
 export interface RoomState extends HibernationState {
-  storage: SyncStorage & { deleteAll?(): Promise<void> };
+  storage: SyncStorage & { deleteAll?(): Promise<void>; setAlarm?(at: number): Promise<void>; deleteAlarm?(): Promise<void> };
   id: { toString(): string; readonly name?: string };
 }
 
@@ -185,6 +191,8 @@ export interface RoomOptions {
   idleCloseMs?: number;
   /** `TypeServerOptions.systemSettleMs` (tests). */
   systemSettleMs?: number;
+  /** `RoomChangesOptions.settleMs` and `restMs` (tests). */
+  changes?: { settleMs?: number; restMs?: number };
   /**
    * How often an idle event stream gets an SSE comment from the bridge, ms; 0 never. Default the bridge's 1 s. The
    * write is how a departed client is noticed where the request's abort signal does not reach the object.
@@ -273,6 +281,11 @@ export class ArtifactRoom {
   /** Whom a socket's handshake was placed as (what its attachment keeps). */
   private readonly socketWho = new WeakMap<Request, { ref: PrincipalRef | null; role: string }>();
   private resuming: Promise<void> | null = null;
+  /** Gives the artifact a change number for what is written here unreported. */
+  private readonly changes: RoomChanges;
+  private unwatch: (() => void) | null = null;
+  /** The host's calls for the engines; a report of an edit covers what was written until then. */
+  private readonly typeApi: TypeApiLike;
   /** For `stats()`: this instance, and the sockets it took over. */
   private readonly instance = { id: crypto.randomUUID(), startedAt: Date.now(), resumedSockets: 0 };
 
@@ -292,6 +305,34 @@ export class ArtifactRoom {
     this.state.storage.sql.exec(`CREATE TABLE IF NOT EXISTS ${META_TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID`);
     const known = this.state.storage.sql.exec<{ value: string }>(`SELECT value FROM ${META_TABLE} WHERE key = 'artifact'`).toArray()[0];
     this.artifactId = known?.value ?? (state.id.name && ID_PATTERN.test(state.id.name) ? state.id.name : null);
+    const { storage } = state;
+    this.changes = new RoomChanges({
+      note: async (id, since) => this.host.noteChange?.(id, since),
+      meta: this.meta,
+      ...(storage.setAlarm && storage.deleteAlarm ? { alarm: { set: (at) => storage.setAlarm!(at), clear: () => storage.deleteAlarm!() } } : {}),
+      log: (line) => this.log(`[room ${this.artifactId}] ${line}`),
+      ...options.changes,
+    });
+    const { typeApi } = options.host;
+    this.typeApi = {
+      wake: (id, body) => typeApi.wake(id, body),
+      presence: (id) => typeApi.presence(id),
+      touch: (id, body) => this.changes.reported(() => typeApi.touch(id, body)),
+    };
+  }
+
+  /** The room's own table. */
+  private readonly meta = {
+    get: (key: string): string | null => this.state.storage.sql.exec<{ value: string }>(`SELECT value FROM ${META_TABLE} WHERE key = ?`, key).toArray()[0]?.value ?? null,
+    set: (key: string, value: string | null): void => {
+      if (value === null) this.state.storage.sql.exec(`DELETE FROM ${META_TABLE} WHERE key = ?`, key);
+      else this.state.storage.sql.exec(`INSERT OR REPLACE INTO ${META_TABLE} (key, value) VALUES (?, ?)`, key, value);
+    },
+  };
+
+  /** The object's alarm: a change number an earlier instance did not get to give (`room-changes.ts`). Starts nothing else. */
+  async alarm(): Promise<void> {
+    await this.changes.alarm(this.artifactId);
   }
 
   /** Where this object's storage is mounted in the isolate's file system (`/a/<object id>`). */
@@ -535,21 +576,29 @@ export class ArtifactRoom {
     const pages = this.host.pages;
     if (!pages || !(await this.isPage(pages))) throw roomError('invalid_argument', `${id} is not a page artifact: only a page declares its capabilities.`);
     if (!isDirectory(this.rootOf(id))) throw roomError('not_found', `Artifact ${id} has no folder.`, 404);
-    return this.framesOf(pages).setCapabilities(capabilities);
+    const changed = this.framesOf(pages).setCapabilities(capabilities);
+    // They are no file that travels, and the caller gives the change its number.
+    if (changed) this.changes.pushed([]);
+    return changed;
   }
 
   /** Writes and deletes files with the Link's checks (`ArtifactFiles.write`). */
-  async writeFiles(writes: LinkWrite[], author: string): Promise<LinkWriteResult[]> {
+  async writeFiles(writes: LinkWrite[], author: string, options: { atomic?: boolean } = {}): Promise<LinkWriteResult[]> {
     await this.boot();
-    return this.artifactFiles().write(this.requireId(), writes, author);
+    return this.artifactFiles().write(this.requireId(), writes, author, options);
   }
 
   /** Runs an action of the type server (`/__open-artifacts/actions/<name>`), or a page's frame action; its JSON answer. */
   async action(name: string, args: Record<string, unknown> = {}): Promise<unknown> {
     const server = await this.boot();
     const pages = this.host.pages;
-    if (pages && (await this.runsFrames(pages))) return this.framesOf(pages).action(name, args);
-    return this.internal(server, `actions/${encodeURIComponent(name)}`, { args });
+    try {
+      if (pages && (await this.runsFrames(pages))) return await this.framesOf(pages).action(name, args);
+      return await this.internal(server, `actions/${encodeURIComponent(name)}`, { args });
+    } finally {
+      // Whoever asked may look for what it changed right after the answer.
+      await this.changes.flush();
+    }
   }
 
   /** The title is saved by the object's own editor store, even for a room with no open page. */
@@ -560,7 +609,10 @@ export class ArtifactRoom {
     const answer = (await this.internal(server, 'rename', { type, title, expectedTitle, viewer })) as { title?: string };
     if (!answer.title) throw roomError('server_failed', 'The editor did not confirm the title.', 500);
     this.title = answer.title;
-    return { title: answer.title, path: TITLE_FROM[type].split('#')[0]! };
+    const path = TITLE_FROM[type].split('#')[0]!;
+    // The rename's own commit in the catalog follows.
+    this.changes.pushed([path]);
+    return { title: answer.title, path };
   }
 
   private async internal(server: TypeServer, route: string, params: Record<string, unknown>): Promise<unknown> {
@@ -670,6 +722,7 @@ export class ArtifactRoom {
   /** Stops the type server and deletes everything this object stored. */
   async destroy(): Promise<void> {
     await this.teardown();
+    this.changes.drop();
     this.sockets.closeAll();
     previous.delete(this.state.id.toString());
     const backend = this.folder?.backend;
@@ -858,7 +911,13 @@ export class ArtifactRoom {
         return this.rootOf(id);
       },
       // A write the host made itself reaches a page's open core (it has no watcher); nothing while none is open.
-      { afterWrite: (_, paths) => this.frames?.noteChanges(paths) },
+      {
+        afterWrite: (_, paths) => {
+          this.changes.pushed(paths);
+          this.frames?.noteChanges(paths);
+        },
+        exclusive: (id, task) => (this.typeServer ? this.typeServer.exclusive(id, task) : task()),
+      },
     );
     return this.files;
   }
@@ -884,7 +943,7 @@ export class ArtifactRoom {
       id,
       root: this.rootOf(id),
       pages,
-      typeApi: this.host.typeApi,
+      typeApi: this.typeApi,
       index: this.pageIndex,
       pair: this.pair,
       upgraded: (client, headers) => this.upgraded(client, headers),
@@ -893,10 +952,7 @@ export class ArtifactRoom {
       sseHeartbeatMs: this.sseHeartbeatMs,
       onIdle: () => this.host.idle?.(id),
       sockets: this.sockets,
-      meta: {
-        get: (key) => this.state.storage.sql.exec<{ value: string }>(`SELECT value FROM ${META_TABLE} WHERE key = ?`, key).toArray()[0]?.value ?? null,
-        set: (key, value) => void this.state.storage.sql.exec(`INSERT OR REPLACE INTO ${META_TABLE} (key, value) VALUES (?, ?)`, key, value),
-      },
+      meta: this.meta,
     });
     return this.frames;
   }
@@ -917,6 +973,7 @@ export class ArtifactRoom {
     await previous.get(objectId)?.();
     assetsMount ??= mountAssets(ASSETS_ROOT, (request) => this.env.ASSETS.fetch(request), ASSETS_BASE);
     this.folder = mount(this.mountRoot(), this.state.storage);
+    if (this.host.noteChange) this.unwatch = this.changes.watch(id, this.rootOf(id));
     const host = this.host;
     const appOrigin = host.appOrigin();
     const hosting: TypeServerHosting = {
@@ -986,7 +1043,7 @@ export class ArtifactRoom {
       assetsDir: ASSETS_ROOT,
       secret: this.secret,
       hosting,
-      daemon: host.typeApi,
+      daemon: this.typeApi,
       idleMs: 0,
       lanAddresses: () => [],
       downloadsDir: '/tmp/open-artifacts-downloads',
@@ -1016,6 +1073,9 @@ export class ArtifactRoom {
         this.log(`[room] stopping the type server failed: ${String(error)}`);
       }
     }
+    this.unwatch?.();
+    this.unwatch = null;
+    this.changes.stop();
     // Unmounted, the storage stays (destroy drops it); a later boot mounts it again.
     this.folder?.();
   }

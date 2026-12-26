@@ -58,7 +58,8 @@ function useAgentBadge(): AgentBadge {
   const name = useAgent((s) => s.status.name);
   const wakesIdle = useAgent((s) => s.status.wakesIdle);
   const unowned = useAgent((s) => s.status.unowned);
-  return useMemo(() => ({ available, name, wakesIdle, ...(unowned ? { unowned: true } : {}) }), [available, name, wakesIdle, unowned]);
+  const syncedAt = useAgent((s) => s.status.syncedAt);
+  return useMemo(() => ({ available, name, wakesIdle, ...(unowned ? { unowned: true } : {}), ...(syncedAt ? { syncedAt } : {}) }), [available, name, wakesIdle, unowned, syncedAt]);
 }
 
 /** Under the top bar (48px) with the panel's 12px gap. */

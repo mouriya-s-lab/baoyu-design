@@ -25,7 +25,7 @@
 
 | 工具 | 支持的动作（action） | 用途 |
 | --- | --- | --- |
-| `Artifact` | `quickstart`、`list`、`publish`、`read`、`open`、`call`、`adopt`、`import`、`delete`、`share` | 发现类型和已有作品、创建/更新项目文件、调用类型专属动作（`check`、`upload`、`context`、`snapshot`、`capture`、`read`、`update`、`export`、`import`、`asking` 等；page 的 `capture` 在本机把一张网页镜像到它的文件夹）、打开页面或面板、用复制链接在本机复制一份分享到网上的作品，或用链接复制一份 claude.ai 上分享的设计画布、幻灯片、设计系统或网页（`import`）。 |
+| `Artifact` | `quickstart`、`list`、`publish`、`read`、`open`、`call`、`adopt`、`import`、`delete`、`share`、`sync` | 发现类型和已有作品、创建/更新项目文件、调用类型专属动作（`check`、`upload`、`context`、`snapshot`、`capture`、`read`、`update`、`export`、`import`、`asking` 等；page 的 `capture` 在本机把一张网页镜像到它的文件夹）、打开页面或面板、用复制链接在本机复制一份分享到网上的作品，或用链接复制一份 claude.ai 上分享的设计画布、幻灯片、设计系统或网页（`import`），以及让已发布作品的本地副本和站点对齐（[`sync`](#已发布的作品和它的本地副本sync)）。 |
 | `ArtifactData` | `get`、`list`、`query`、`set`、`update`、`delete`、`str_replace`、`batch` | 读写 `db` 文档库类型（`whiteboard`、`data`、`motion`）的 JSON 文档，支持原子批处理。 |
 | `ArtifactComments` | `read`、`reply`、`resolve`、`reopen`、`wait` | 读取评论线程、以 Agent 身份回复、标记已解决/重新打开，或阻塞等待页面发来的评论。 |
 | `ShowArtifact` | `{url?}` | 仅在声明支持 MCP Apps（`io.modelcontextprotocol/ui`）的应用中可用。传入作品的 `url` 在对话里展示作品，省略 `url` 则展示 Open Artifacts 作品库。 |
@@ -271,6 +271,31 @@ it, not from your own tool)`。还没有作品、只读类型时，标题是
   - `sheets` / `docs` 执行 `update` 时传入当前版本号（`base` / `ifRev`）。
   - 遇到冲突（`conflict`）时，重新读取最新版本、合并修改后再写。冲突结果里的 `executionStatus: "not_executed"` 表示什么都没写。
 - **限定工作区的应用**：有些应用用 `OPEN_ARTIFACTS_WORKSPACE_FOLDERS_ONLY=1` 启动 daemon。在那里，工作区外的目录或文件路径（动作的 `file` / `out`，ArtifactData 的 `file_path` / `out_file`）回答 `not_granted`；改用工作区里的路径。
+
+### 已发布的作品和它的本地副本（`sync`）
+
+发布到站点的作品在这台电脑上保留一份完整的副本，Docs 和 Sheets 除外（[对用户来说是怎样的](connecting-agents.zh-CN.md#你电脑上的副本)）。
+它的结果里有 `cloud`。像处理别的作品一样处理它：文件、`ArtifactData`、评论、截图和导出都针对这份副本，不需要连着站点。
+
+- `view_url` 打开这台电脑上的副本。要给别人链接，用 `cloud.view_url`，也就是站点上的地址。
+- 你的一轮结束后它会自动同步，不要每写一次就同步一次。用户想让改动马上到站点上，或者想看别人在那里做了什么时，才调用
+  `Artifact {action: "sync", url}`。
+- 结果的 `summary` 说明送出、取回、合并了什么，或者为什么什么都没送；同步失败时 `fix` 说明该怎么办。站点没有回应时告诉用户：改动留在
+  副本里，之后会送出。不要循环调用。
+- 两边改了同一处时，这个作品不会送出任何内容，结果里有 `conflicts`。每一项有 `path`、`kind`（`changed`、`deleted-here`、
+  `deleted-there`）、`offers` 和 `files`：三个版本 `base`（两边上一次相同时的内容）、`local` 和 `site`，是 `root` 下的路径，某一边
+  没有这个文件时为 `null`。读这些文件，把合并好的内容写到 `path`，再在一次调用里回答所有冲突：
+
+  ```
+  Artifact {action: "sync", url, answers: [{path: "slides/title.html", use: "mine"}]}
+  ```
+
+  `mine` 用文件夹里现在的文件，`site` 用站点的，`both`（在 `offers` 里时）把两份都留下，成为两项。如果某个选择会丢掉别人写的内容，
+  先问用户。在回答之前，你写入时得到的结果会在 `notes` 里说明同步在等；你可以继续编辑。
+- `mode: "live"` 让作品从现在起在站点上编辑，`mode: "local"` 让它变回这里的副本。只有用户要求时才传。实时期间 `view_url` 是站点的
+  地址，你写的内容几秒内就到那里。
+- 在终端里：`open-artifacts sync [<id>] [--mine|--site|--both <path>…] [--live|--local] [--json]`；`open-artifacts pull <链接>`
+  取回用户在另一台电脑上做的作品的副本。
 
 ## 5. 处理评论与 “Send to agent”
 

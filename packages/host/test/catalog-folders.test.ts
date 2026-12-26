@@ -34,11 +34,11 @@ test('migration 14 comes on a catalog at 13 and leaves its artifacts, shares and
     const { link } = await old.createLink('art_migrated0000000001', 'viewer');
     const before = await old.getArtifact('art_migrated0000000001');
 
-    assert.deepEqual(await migrate(driver), [14, 15, 16, 17, 18, 19, 20, 21]);
+    assert.deepEqual(await migrate(driver), MIGRATIONS.filter((m) => m.version >= 14).map((m) => m.version));
     assert.deepEqual(await migrate(driver), [], 'once');
     const catalog = new Catalog(driver, { signingKeys: KEYS });
     assert.equal(await catalog.defaultFolderChoice(ada.id), undefined);
-    assert.deepEqual(await catalog.getArtifact('art_migrated0000000001'), before);
+    assert.deepEqual(await catalog.getArtifact('art_migrated0000000001'), { ...before, change: 1 }, 'with a change number, which every artifact gets');
     assert.equal(await catalog.artifactFolderId('art_migrated0000000001'), null);
     assert.equal((await catalog.listGrants('art_migrated0000000001')).length, 1);
     assert.equal((await catalog.listLinks('art_migrated0000000001'))[0]?.id, link.id);

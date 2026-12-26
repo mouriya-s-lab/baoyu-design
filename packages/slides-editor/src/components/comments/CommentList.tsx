@@ -22,7 +22,7 @@ export function CommentList(): ReactNode {
   return (
     <AllComments
       comments={slidesComments}
-      agent={{ available: agent.available, name: agent.name, wakesIdle: agent.wakesIdle, ...(agent.unowned ? { unowned: true } : {}), ...(agent.session ? { session: agent.session } : {}) }}
+      agent={{ available: agent.available, name: agent.name, wakesIdle: agent.wakesIdle, ...(agent.unowned ? { unowned: true } : {}), ...(agent.syncedAt ? { syncedAt: agent.syncedAt } : {}), ...(agent.session ? { session: agent.session } : {}) }}
       top={PANEL_TOP}
       fill
       hint={uiText('Press C or the Comment button, then click the slide where you want to comment.')}

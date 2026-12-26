@@ -17,6 +17,11 @@
  * member id, the owner as a member, an unknown guest, a guest's link off, a link above {@link FakeHost.linkMaxRole},
  * `public` while {@link FakeHost.publicAccess} is off). People it knows are in {@link FakeHost.people}.
  *
+ * With {@link FakeHost.sync} (on unless a test turns it off, to be an older site) it counts its changes for computers that
+ * sync from time to time: `link.changes`, atomic pushes, `skip`. Each sign-in is a computer of its own, whose tokens it
+ * keeps through a refresh; an acknowledged event is gone for all of them, one a computer skipped for that one alone.
+ * {@link FakeHost.requests} has every request in order, {@link FakeHost.count} how many of a route.
+ *
  * What it says for the account is steered with {@link FakeHost.capabilities} (`hello.capabilities`: a plan without
  * live artifacts refuses `import` with 403 `upgrade_required`), {@link FakeHost.guests} (`false`: links only for people
  * signed in) and {@link FakeHost.siteName} (`hello.site.name`). With {@link FakeHost.folders} (and `share`) on it
@@ -29,7 +34,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { acceptWebSocket, type WebSocketConnection } from '@openartifactsai/server-sdk/ws';
-import type { LinkAgentState, CloudMember, GeneralAccess, LinkArtifact, LinkEvent, LinkFile, LinkWrite, LinkWriteResult, ShareGuest, ShareRole, ShareView } from '@openartifactsai/protocol';
+import { zipBytes } from '@openartifactsai/server-sdk/zip';
+import type { LinkAgentState, CloudMember, GeneralAccess, LinkArtifact, LinkChanges, LinkEvent, LinkFile, LinkFilesRequest, LinkFilesResult, LinkWrite, LinkWriteResult, ShareGuest, ShareRole, ShareView } from '@openartifactsai/protocol';
 import { parseTitleFrom, TITLE_FROM, valueAtPointer } from '../../type-server/src/title.ts';
 import { readZip } from '../../type-server/src/unzip.ts';
 import type { TypeName } from '../../type-server/src/types.ts';
@@ -70,6 +76,8 @@ export interface FakeArtifact {
   type: string;
   title: string;
   files: Map<string, Buffer>;
+  /** Its change number: {@link FakeHost.sync}. */
+  change?: number;
 }
 
 /** A folder of the person's tree on the fake host, put from the computer (`link.folders`). */
@@ -141,6 +149,8 @@ export class FakeHost {
   readonly connects: Array<string | null> = [];
   /** Every write a `link.files` POST was sent. */
   readonly writes: LinkWrite[] = [];
+  /** Atomic pushes that wrote nothing because a file had changed. */
+  refusals = 0;
   /** Every `link.call`. */
   readonly calls: Array<{ id: string; action: string; args: Record<string, unknown> }> = [];
   /** Refresh-token trades. */
@@ -219,6 +229,36 @@ export class FakeHost {
   failUnpublish = 0;
   /** Takes `link.events` as a WebSocket: `hello` says `features.eventSocket`. */
   eventSocket = false;
+  /**
+   * Counts changes for computers that sync from time to time: `hello` says `features.sync`, and `link.changes`, atomic
+   * writes, change numbers and `skip` answer. `false`: an older site, which knows none of them.
+   */
+  sync = true;
+  /** The number of the last change here, and what a cursor starts with (another one: the site was restored). */
+  changeNumber = 0;
+  epoch = 'a';
+  /** The most changes, and events, one `link.changes` gives. */
+  changesPage = 100;
+  /** Artifacts taken off, by id, with the change that did it. */
+  readonly removedAt = new Map<string, { change: number; title: string }>();
+  /** `hello.limits`. */
+  limits = { maxBodyBytes: 50 << 20, maxFileBytes: 20 << 20 };
+  /** Every request but sign-ins, in order. */
+  readonly requests: Array<{ method: string; route: string; id: string | null; computer: string }> = [];
+  /** Runs before a request is answered (a change made on the site just then). */
+  onRequest: ((request: { method: string; route: string; id: string | null }) => void | Promise<void>) | null = null;
+  /** Routes whose next answers are lost: the request is done, and the connection breaks. Not a file's or an archive's bytes. */
+  readonly loseAnswers: string[] = [];
+  /** The computer each token was given to, and the events each one passed over (`skip`). */
+  private readonly computers = new Map<string, string>();
+  readonly skipped = new Map<string, Set<string>>();
+  /** A push's answer has no `change.from`, as when the artifact got a number while the push was under way. */
+  hidesFrom = false;
+  /**
+   * The site's process dies in the middle of the next push: these of its files are in place, in no order it promises, and
+   * there is no answer and no change number.
+   */
+  diesIn: ((writes: readonly LinkWrite[]) => readonly LinkWrite[]) | null = null;
   /** Handshakes of it refused this many more times (500). */
   failSockets = 0;
   /** Handshakes of it seen, refused ones too. */
@@ -292,8 +332,61 @@ export class FakeHost {
     connection.handlers = { message: (text) => void (text === 'ping' && connection.sendText('pong')), close: () => this.eventSockets.delete(connection) };
     const after = url.searchParams.get('after');
     this.connects.push(after);
+    for (const event of this.eventsFor(this.computers.get(token) ?? '', after)) connection.sendText(JSON.stringify(event));
+  }
+
+  /** How many requests came, of one route or of all. */
+  count(route?: string, method?: string): number {
+    return this.requests.filter((r) => (!route || r.route === route) && (!method || r.method === method)).length;
+  }
+
+  /** An artifact made on the site itself. */
+  add(artifact: { id: string; type: string; title: string; files: Record<string, string | Buffer> }): FakeArtifact {
+    const { id, type, title } = artifact;
+    const files = new Map(Object.entries(artifact.files).map(([path, text]) => [path, Buffer.from(text as string)]));
+    if (!files.has('.artifact.json')) files.set('.artifact.json', Buffer.from(`${JSON.stringify({ type, id })}\n`));
+    const made: FakeArtifact = { id, type, title, files };
+    this.artifacts.set(id, made);
+    this.touched(made);
+    return made;
+  }
+
+  /** The person puts an artifact in the site's trash. */
+  trash(id: string): void {
+    const artifact = this.artifacts.get(id);
+    if (!artifact) throw new Error(`no artifact ${id}`);
+    this.artifacts.delete(id);
+    this.removedAt.set(id, { change: ++this.changeNumber, title: artifact.title });
+    this.emit({ type: 'artifact', artifact: id, removed: true });
+  }
+
+  /** Something of the artifact changed: its next change number. */
+  private touched(artifact: FakeArtifact): number {
+    return (artifact.change = ++this.changeNumber);
+  }
+
+  /** The events after `after` that nobody acknowledged and `computer` did not pass over. */
+  private eventsFor(computer: string, after: string | null): LinkEvent[] {
     const from = after ? this.events.findIndex((e) => e.id === after) + 1 : 0;
-    for (const event of this.events.slice(from)) if (!this.acked.has(event.id)) connection.sendText(JSON.stringify(event));
+    return this.events.slice(from).filter((event) => !this.acked.has(event.id) && !this.skipped.get(computer)?.has(event.id));
+  }
+
+  private changesFor(computer: string, since: string | null, after: string | null): LinkChanges {
+    const waiting = this.eventsFor(computer, after);
+    const events = waiting.slice(0, this.changesPage);
+    const out: LinkChanges = { cursor: `${this.epoch}:${this.changeNumber}`, artifacts: [], events, ...(waiting.length > events.length ? { moreEvents: true } : {}) };
+    if (since === null) return out;
+    const [epoch, number] = since.split(':');
+    if (epoch !== this.epoch) return { ...out, reset: true };
+    const all = [
+      ...[...this.artifacts.values()].map(({ id, title, change = 0 }) => ({ id, title, change })),
+      ...[...this.removedAt].map(([id, { change, title }]) => ({ id, title, change, removed: true as const })),
+    ]
+      .filter((one) => one.change > Number(number))
+      .sort((a, b) => a.change - b.change);
+    out.artifacts = all.slice(0, this.changesPage);
+    if (all.length > out.artifacts.length) Object.assign(out, { cursor: `${this.epoch}:${out.artifacts.at(-1)!.change}`, more: true });
+    return out;
   }
 
   /** Open event streams. */
@@ -332,6 +425,7 @@ export class FakeHost {
     if (!artifact) throw new Error(`no artifact ${id}`);
     if (content === null) artifact.files.delete(path);
     else artifact.files.set(path, Buffer.from(content));
+    this.touched(artifact);
     return this.emit({ type: 'files', artifact: id, author, paths: [path] });
   }
 
@@ -473,6 +567,12 @@ export class FakeHost {
     for (const step of steps) step();
   }
 
+  /** `hello.features`. */
+  private features(): Record<string, 1> {
+    const on = { agents: this.agents, eventSocket: this.eventSocket, pages: this.pages, requests: this.follows, share: this.share, folders: this.share && this.folders, sync: this.sync };
+    return Object.fromEntries(Object.entries(on).flatMap(([name, has]) => (has ? [[name, 1 as const]] : [])));
+  }
+
   /** `hello.capabilities`: {@link capabilities}, else the live caps with `guests: false` while {@link guests} is off. */
   private helloCapabilities(): Record<string, unknown> | null {
     if (this.capabilities) return this.capabilities;
@@ -577,13 +677,20 @@ export class FakeHost {
     return json(200, view());
   }
 
-  private issue(scopes: string[] = ['link']): { access_token: string; refresh_token: string; expires_in: number; user: { id: string; name: string } } {
+  /** Tokens for one more computer, as an approved sign-in gives them. */
+  connect(computer: string, scopes: string[] = ['link']): ReturnType<FakeHost['issue']> {
+    return this.issue(scopes, computer);
+  }
+
+  private issue(scopes: string[] = ['link'], computer = `pc_${this.computers.size + 1}`): { access_token: string; refresh_token: string; expires_in: number; user: { id: string; name: string } } {
     const access = `at_${randomBytes(8).toString('hex')}`;
     const refresh = `rt_${randomBytes(8).toString('hex')}`;
     this.accessTokens.set(access, Date.now() + this.accessTtl * 1000);
     this.refreshTokens.add(refresh);
     this.scopes.set(access, scopes);
     this.scopes.set(refresh, scopes);
+    this.computers.set(access, computer);
+    this.computers.set(refresh, computer);
     return { access_token: access, refresh_token: refresh, expires_in: this.accessTtl, user: this.user };
   }
 
@@ -598,6 +705,12 @@ export class FakeHost {
     const raw = Buffer.concat(chunks);
     const url = new URL(req.url ?? '/', this.url);
     const json = (status: number, body: unknown): void => {
+      const lost = this.loseAnswers.indexOf(url.pathname.split('open-artifacts.link.')[1] ?? '');
+      if (lost >= 0) {
+        this.loseAnswers.splice(lost, 1);
+        res.destroy();
+        return;
+      }
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(body));
     };
@@ -643,7 +756,7 @@ export class FakeHost {
         this.refreshes++;
         if (this.refreshDelayMs) await new Promise((done) => setTimeout(done, this.refreshDelayMs));
         // A refresh keeps the token's scopes: it never adds one.
-        return json(200, this.issue(this.scopes.get(token) ?? ['link']));
+        return json(200, this.issue(this.scopes.get(token) ?? ['link'], this.computers.get(token)));
       }
       return json(400, { error: 'access_denied' });
     }
@@ -651,6 +764,10 @@ export class FakeHost {
     const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '';
     const until = this.accessTokens.get(bearer);
     if (!until || until <= Date.now()) return fail(401, 'unauthorized', 'Sign in.');
+    const computer = this.computers.get(bearer) ?? '';
+    const about = url.searchParams.get('id') ?? (raw.length && raw[0] === 0x7b ? String(body().id ?? '') || null : null);
+    this.requests.push({ method: req.method ?? 'GET', route, id: about, computer });
+    await this.onRequest?.({ method: req.method ?? 'GET', route, id: about });
 
     switch (route) {
       case 'hello':
@@ -658,8 +775,8 @@ export class FakeHost {
           openArtifacts: 1,
           version: '0.12.3',
           user: this.user,
-          limits: { maxBodyBytes: 50 << 20, maxFileBytes: 20 << 20 },
-          ...(this.pages || this.follows || this.agents || this.share || this.eventSocket ? { features: { ...(this.agents ? { agents: 1 } : {}), ...(this.eventSocket ? { eventSocket: 1 } : {}), ...(this.pages ? { pages: 1 } : {}), ...(this.follows ? { requests: 1 } : {}), ...(this.share ? { share: 1 } : {}), ...(this.share && this.folders ? { folders: 1 } : {}) } } : {}),
+          limits: this.limits,
+          ...(Object.keys(this.features()).length ? { features: this.features() } : {}),
           ...(this.helloCapabilities() ? { capabilities: this.helloCapabilities() } : {}),
           ...(this.siteName ? { site: { name: this.siteName } } : {}),
           scopes: this.scopes.get(bearer) ?? ['link'],
@@ -721,6 +838,7 @@ export class FakeHost {
         const ask = body() as { id: string; capabilities: Record<string, unknown> };
         if (!this.artifacts.has(ask.id)) return fail(404, 'not_found', 'No such artifact.');
         this.capabilityLog.push(ask);
+        this.touched(this.artifacts.get(ask.id)!);
         return json(200, {});
       }
       case 'import': {
@@ -739,6 +857,8 @@ export class FakeHost {
         artifact.title = titleOf(artifact) ?? artifact.title;
         if (url.searchParams.get('useDefaultFolder') === '1') this.defaultFolderImports.add(id);
         this.artifacts.set(id, artifact);
+        this.removedAt.delete(id);
+        this.touched(artifact);
         return json(201, { id, url: `${this.url}/a/${id}`, type: artifact.type, title: artifact.title, files: this.manifestFiles(artifact) } satisfies LinkArtifact);
       }
       case 'rename': {
@@ -747,12 +867,25 @@ export class FakeHost {
         if (!artifact) return fail(404, 'not_found', 'No such artifact.');
         if (ask.expectedTitle !== artifact.title) return fail(409, 'conflict', 'The title changed on the site.');
         artifact.title = ask.title;
+        this.touched(artifact);
         return json(200, { title: artifact.title });
       }
       case 'manifest': {
         const artifact = this.artifacts.get(url.searchParams.get('id') ?? '');
         if (!artifact) return fail(404, 'not_found', 'No such artifact.');
-        return json(200, { id: artifact.id, title: artifact.title, files: this.manifestFiles(artifact) });
+        return json(200, { id: artifact.id, title: artifact.title, files: this.manifestFiles(artifact), ...(this.sync ? { change: artifact.change ?? 0 } : {}) });
+      }
+      case 'changes':
+        if (!this.sync) return fail(404, 'not_found', `${route}: no such route`);
+        return json(200, this.changesFor(computer, url.searchParams.get('since'), url.searchParams.get('after')));
+      case 'export': {
+        const artifact = this.artifacts.get(url.searchParams.get('id') ?? '');
+        if (!artifact) return fail(404, 'not_found', 'No such artifact.');
+        const mtime = new Date();
+        const zip = await zipBytes([...artifact.files].map(([path, data]) => ({ name: `${artifact.id}/${path}`, file: '', data, size: data.length, mode: 0o644, mtime })));
+        res.writeHead(200, { 'Content-Type': 'application/zip' });
+        res.end(zip);
+        return;
       }
       case 'files': {
         if (req.method === 'GET') {
@@ -762,9 +895,11 @@ export class FakeHost {
           res.end(bytes);
           return;
         }
-        const ask = body() as { id?: string; writes?: LinkWrite[] };
+        if (raw.length > this.limits.maxBodyBytes) return fail(413, 'too_large', 'The request is larger than this site takes.');
+        const ask = body() as unknown as LinkFilesRequest;
         const artifact = this.artifacts.get(String(ask.id));
         if (!artifact) return fail(404, 'not_found', 'No such artifact.');
+        const etagNow = (path: string): string | null => (artifact.files.has(path) ? sha256(artifact.files.get(path)!) : null);
         const results: LinkWriteResult[] = [];
         // Checked as a whole first: one refused path fails the push, and nothing is written.
         const refused = (ask.writes ?? []).find((write) => REFUSED.test(write.path));
@@ -772,6 +907,21 @@ export class FakeHost {
           this.writes.push(...(ask.writes ?? []));
           return fail(400, 'invalid_argument', `${refused.path}: a sync never writes it.`);
         }
+        const stale = (write: LinkWrite): boolean => write.if_match !== undefined && write.if_match !== etagNow(write.path);
+        if (this.sync && ask.atomic && ask.writes.some(stale)) {
+          this.refusals++;
+          return json(200, { results: ask.writes.map((write) => ({ path: write.path, etag: etagNow(write.path), ...(stale(write) ? { conflict: true } : {}) })), refused: true });
+        }
+        if (this.diesIn) {
+          for (const { path, content } of this.diesIn(ask.writes)) {
+            if (content === null) artifact.files.delete(path);
+            else artifact.files.set(path, Buffer.from(content, 'base64'));
+          }
+          this.diesIn = null;
+          res.destroy();
+          return;
+        }
+        const from = artifact.change ?? 0;
         for (const write of ask.writes ?? []) {
           this.writes.push(write);
           const have = artifact.files.get(write.path);
@@ -789,20 +939,19 @@ export class FakeHost {
             results.push({ path: write.path, etag: sha256(bytes) });
           }
         }
+        const wrote = results.some((result) => !('conflict' in result));
+        const change = wrote ? { change: { ...(this.hidesFrom ? {} : { from }), to: this.touched(artifact) } } : {};
+        const answer: LinkFilesResult = { results, ...(this.sync ? change : {}) };
         const title = titleOf(artifact);
-        if (title && title !== artifact.title && results.some((result) => !('conflict' in result))) {
-          artifact.title = title;
-          return json(200, { results, title });
-        }
-        return json(200, { results });
+        if (title && title !== artifact.title && wrote) answer.title = artifact.title = title;
+        return json(200, answer);
       }
       case 'events': {
         const after = url.searchParams.get('after');
         this.connects.push(after);
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
         res.write(': hello\n\n');
-        const from = after ? this.events.findIndex((e) => e.id === after) + 1 : 0;
-        for (const event of this.events.slice(from)) if (!this.acked.has(event.id)) this.send(res, event);
+        for (const event of this.eventsFor(computer, after)) this.send(res, event);
         this.streams.add(res);
         res.on('close', () => this.streams.delete(res));
         return;
@@ -815,6 +964,8 @@ export class FakeHost {
         const ids = (body().ids as string[]) ?? [];
         this.ackLog.push(ids);
         for (const id of ids) this.acked.add(id);
+        const skip = this.sync && Array.isArray(body().skip) ? (body().skip as string[]) : [];
+        if (skip.length) this.skipped.set(computer, new Set([...(this.skipped.get(computer) ?? []), ...skip]));
         if (body().follows === true) for (const id of ids) this.followed.add(id);
         return json(200, {});
       }
@@ -835,7 +986,9 @@ export class FakeHost {
           return fail(500, 'server_failed', 'The unpublish failed.');
         }
         const id = String(body().id);
+        const gone = this.artifacts.get(id);
         if (!this.artifacts.delete(id)) return fail(404, 'not_found', 'No such artifact.');
+        this.removedAt.set(id, { change: ++this.changeNumber, title: gone!.title });
         this.sharing.delete(id);
         return json(200, {});
       }

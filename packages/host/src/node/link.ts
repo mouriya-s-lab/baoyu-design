@@ -26,7 +26,7 @@ import { makeFolder } from './artifact-folders.ts';
 import { createArtifactFiles } from './files.ts';
 import { scaffoldArtifact } from './mcp.ts';
 import { importInto } from './host.ts';
-import { nodeTitles, type HostRooms } from './rooms.ts';
+import { filesWritten, nodeTitles, type HostRooms } from './rooms.ts';
 import { pageServices, type FrameEngine } from './frames.ts';
 
 /** A presence registry for the Link streams; pass it to `createRooms` as `linkPresence` and to {@link nodeLinkServices}. */
@@ -50,7 +50,7 @@ export async function removeArtifactFolder(rooms: Pick<HostRooms, 'rootOf' | 'fo
 
 /** The Link services over the rooms; `stop` ends the outbox feed of people's edits. */
 export function nodeLinkServices(input: {
-  rooms: Pick<HostRooms, 'rootOf' | 'folders' | 'action' | 'refresh' | 'internal'> & { frames?: HostRooms['frames']; siteTypes?: HostRooms['siteTypes']; connected?: HostRooms['connected']; refreshMany?: HostRooms['refreshMany'] };
+  rooms: Pick<HostRooms, 'rootOf' | 'folders' | 'action' | 'refresh' | 'internal'> & { frames?: HostRooms['frames']; changes?: HostRooms['changes']; exclusive?: HostRooms['exclusive']; siteTypes?: HostRooms['siteTypes']; connected?: HostRooms['connected']; refreshMany?: HostRooms['refreshMany'] };
   catalog: Catalog;
   events: HostEvents;
   presence: LinkPresenceCounter;
@@ -65,7 +65,7 @@ export function nodeLinkServices(input: {
   const titles = nodeTitles(rooms);
   const stopFeed = startLinkFeed({ catalog, events, ...(input.log ? { log: input.log } : {}) });
   return {
-    files: createArtifactFiles((id) => rooms.rootOf(id), { afterWrite: (id, paths) => rooms.frames?.noteChanges(id, paths), folders: rooms.folders }),
+    files: createArtifactFiles((id) => rooms.rootOf(id), { afterWrite: filesWritten(rooms), folders: rooms.folders, ...(rooms.exclusive ? { exclusive: rooms.exclusive } : {}) }),
     importArchive: (id, bytes) =>
       makeFolder(
         rooms.folders,
@@ -78,7 +78,7 @@ export function nodeLinkServices(input: {
     action: (id, name, args) => rooms.action(id, name, args),
     titles,
     contentTitle: titles.read,
-    ...(rooms.frames ? { pages: pageServices(rooms as Pick<HostRooms, 'rootOf' | 'folders'> & { frames: FrameEngine }, events, catalog) } : {}),
+    ...(rooms.frames ? { pages: pageServices(rooms as Pick<HostRooms, 'rootOf' | 'folders'> & { frames: FrameEngine; changes?: HostRooms['changes'] }, events, catalog) } : {}),
     ...(rooms.frames && rooms.siteTypes
       ? {
           siteTypes: {

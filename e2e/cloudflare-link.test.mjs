@@ -13,8 +13,11 @@
 //    OPEN_ARTIFACTS_REMOTE_TOKEN and OPEN_ARTIFACTS_PUBLISH=auto links itself and publishes a new artifact by itself.
 // 3. Measured with another minted token: what `link.hello` advertises, and what a room takes (a pushed file of 1, 8
 //    and 16 MiB; a body past 32 MiB is refused).
-// 4. Listing 25 artifacts costs the same number of D1 queries as listing one (`OA_DEBUG_STATS=1`).
-// 5. Remote MCP: the OAuth code flow against `/mcp` (a configured client), `tools/list`, create a whiteboard, publish
+// 4. Two computers of one person that sync from time to time (`link.changes`): what a page, a comment, an action and the
+//    other computer changed, an atomic push refused as a whole, news per computer with `ack` and `skip`, and what a
+//    question costs in D1 when nothing changed.
+// 5. Listing 25 artifacts costs the same number of D1 queries as listing one (`OA_DEBUG_STATS=1`).
+// 6. Remote MCP: the OAuth code flow against `/mcp` (a configured client), `tools/list`, create a whiteboard, publish
 //    files, read them back, open it in Chrome, and open a snapshot address in a browser with nothing in it.
 //
 // Skipped (with the reason) when deploy/cloudflare has no node_modules, with E2E_BROWSER=0, without Chrome, or before
@@ -203,10 +206,12 @@ describe('cloudflare: Link and remote MCP on the product Worker under wrangler d
     // 1. remote add: the approval address is the Worker's own `/link/device`; the owner approves in Chrome.
     const agent = (ctx.agent = await daemon('cf-agent'));
     let approval = null;
+    let said = '';
     const linking = agent.cli(['remote', 'add', 'cloud', app], text => {
+      said = text;
       approval ??= /^Open(?:ed)? (\S+) in (?:your|a) browser/m.exec(text)?.[1] ?? null;
     });
-    assert.ok(await until(() => approval, 20000), 'remote add printed no address');
+    assert.ok(await until(() => approval, 20000), `remote add printed no address: ${said}\n${agent.log().slice(-1500)}`);
     assert.match(approval, new RegExp(`^${app}/link/device\\?`));
     const approve = await owner.load(approval, { ready: "document.querySelector('button[name=decision][value=approve]')", ignore: IGNORE });
     await clickOn(approve, "document.querySelector('button[name=decision][value=approve]')", 'Approve');
@@ -216,9 +221,17 @@ describe('cloudflare: Link and remote MCP on the product Worker under wrangler d
     await approve.close();
     const ownerId = d1(ctx.state, 'SELECT user_id FROM agent_tokens ORDER BY created_at DESC LIMIT 1')[0]?.user_id;
     assert.ok(ownerId);
-    // The daemon's event stream is open: the owner's agent is online on the Worker's hub.
-    const hub = async () => (await (await asOwner('/__open-artifacts/stats')).json()).hub;
-    assert.ok(await until(async () => (await hub())?.links >= 1, 15000), `no Link stream on the hub: ${JSON.stringify(await hub())}`);
+    // `null` once in a while: reading the database holds this process up (`d1`), and a kept connection that the server
+    // closed meanwhile is only noticed when it is used.
+    const hub = async () => {
+      try {
+        return (await (await asOwner('/__open-artifacts/stats')).json()).hub;
+      } catch (error) {
+        if (error.cause?.code !== 'ECONNRESET') throw error;
+        console.log('hub: a kept connection had been closed');
+        return null;
+      }
+    };
 
     // 2. A local whiteboard folder (the sample, renamed) and a new local doc, published.
     const folder = path.join(agent.workspace, 'linked-board');
@@ -245,6 +258,11 @@ describe('cloudflare: Link and remote MCP on the product Worker under wrangler d
       assert.equal(out.view_url, `${app}/a/${id}`);
       assert.equal(catalogRow(id)?.owner_user, ownerId);
     }
+    // The board is edited on the site from here on: the daemon's event stream is open, and the owner's agent is online on
+    // the Worker's hub.
+    const live = await agent.cli(['sync', board, '--live']);
+    assert.equal(live.code, 0, live.stdout + live.stderr);
+    assert.ok(await until(async () => (await hub())?.links >= 1, 15000), `no Link stream on the hub: ${JSON.stringify(await hub())}`);
     // An adopted folder is titled by what its content declares (the board's meta title, the doc's name), not by the
     // folder's name, on the computer and on the host; the home page lists them so.
     assert.deepEqual([catalogRow(board).type, catalogRow(board).title], ['whiteboard', 'Linked board']);
@@ -405,6 +423,162 @@ describe('cloudflare: Link and remote MCP on the product Worker under wrangler d
     assert.equal(tooBig.status, 413, tooBig.body.slice(0, 300));
     const room = await (await asOwner(`/__open-artifacts/stats?id=${id}`)).json();
     note('room after the pushes', { storage: room.room?.storage, d1: room.room?.d1 });
+  });
+
+  it('tells two computers that sync from time to time what changed, and takes an atomic push whole or not at all', T, async () => {
+    const { app } = ctx;
+    const computer = async label => {
+      const minted = await mint('sync@example.com', label);
+      assert.equal(minted.status, 201, JSON.stringify(minted.body));
+      const { access_token: token } = await (await fetch(`${app}${LINK}token`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ grant_type: 'refresh_token', refresh_token: minted.body.token }) })).json();
+      const headers = { authorization: `Bearer ${token}` };
+      const get = async route => {
+        const res = await fetch(`${app}${LINK}${route}`, { headers });
+        const text = await res.text();
+        assert.equal(res.status, 200, `${route}: ${text}`);
+        return Object.assign(JSON.parse(text), { cost: d1Cost(res) });
+      };
+      const post = async (route, body) => {
+        const res = await fetch(`${app}${LINK}${route}`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+        return { status: res.status, body: await res.json() };
+      };
+      const c = {
+        headers,
+        get,
+        post,
+        cursor: null,
+        after: null,
+        /** Asks as a sync does, from where the last one ended. */
+        async sync() {
+          const query = [...(c.cursor === null ? [] : [`since=${c.cursor}`]), ...(c.after === null ? [] : [`after=${c.after}`])];
+          const answer = await get(`changes${query.length ? `?${query.join('&')}` : ''}`);
+          c.cursor = answer.cursor;
+          return answer;
+        },
+      };
+      return c;
+    };
+    const desk = await computer('desk');
+    const laptop = await computer('laptop');
+    assert.equal((await desk.get('hello')).features.sync, 1);
+    for (const c of [desk, laptop]) assert.deepEqual((await c.sync()).artifacts, []);
+    const b64 = value => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64');
+    /** Syncs until the artifact is listed; its entry. */
+    const listed = async (c, id, what) => {
+      let entry;
+      assert.ok(await until(async () => (entry = (await c.sync()).artifacts.find(a => a.id === id)), 15000, 200), `${what}: not among the changes`);
+      return entry;
+    };
+
+    // A published artifact is a change like any other.
+    const id = `art_${randomBytes(8).toString('hex')}`;
+    const imported = await fetch(`${app}${LINK}import?id=${id}&type=whiteboard`, { method: 'POST', headers: { ...desk.headers, 'content-type': 'application/zip' }, body: await zipFolder(SAMPLE) });
+    assert.equal(imported.status, 201, await imported.text());
+    for (const c of [desk, laptop]) await listed(c, id, 'the published artifact');
+
+    // An atomic push: one file that is not as it was, and none is written.
+    const before = await desk.get(`manifest?id=${id}`);
+    const [first, second] = Object.keys(before.files).filter(f => f.startsWith('db/elements/'));
+    const text = { type: 'note', x: 0, y: 0, text: 'Written on the way', color: 'yellow' };
+    const refused = await desk.post('files', {
+      id,
+      atomic: true,
+      writes: [
+        { path: first, content: b64(text), if_match: before.files[first].etag, by: 'person' },
+        { path: second, content: null, if_match: '0'.repeat(64), by: 'person' },
+        { path: 'db/elements/e2e-new.json', content: b64(text), if_match: null, by: 'agent' },
+      ],
+    });
+    assert.equal(refused.status, 200, JSON.stringify(refused.body));
+    assert.equal(refused.body.refused, true);
+    assert.deepEqual(refused.body.results.map(r => r.conflict === true), [false, true, false]);
+    const kept = await desk.get(`manifest?id=${id}`);
+    assert.deepEqual([kept.files, kept.change], [before.files, before.change], 'a refused push changed something');
+    // The same with the right etag goes through as one change, and says between which numbers.
+    const taken = await desk.post('files', {
+      id,
+      atomic: true,
+      writes: [
+        { path: first, content: b64(text), if_match: before.files[first].etag, by: 'person' },
+        { path: second, content: null, if_match: before.files[second].etag, by: 'person' },
+        { path: 'db/elements/e2e-new.json', content: b64(text), if_match: null, by: 'person' },
+      ],
+    });
+    assert.equal(taken.status, 200, JSON.stringify(taken.body));
+    assert.equal(taken.body.refused, undefined);
+    assert.equal(taken.body.change.from, before.change);
+    const pushed = await desk.get(`manifest?id=${id}`);
+    assert.equal(pushed.change, taken.body.change.to);
+    assert.equal(pushed.files[second], undefined);
+    assert.ok(pushed.files['db/elements/e2e-new.json']);
+
+    // The person's push is news for the other computer, not for the one it came from.
+    assert.equal((await listed(laptop, id, "the other computer's push")).change, taken.body.change.to);
+    const news = (await laptop.sync()).events;
+    assert.deepEqual(news.map(e => [e.type, e.artifact]), [['files', id]]);
+    assert.ok(news[0].paths.includes('db/elements/e2e-new.json'));
+    assert.deepEqual((await desk.sync()).events, []);
+    // The laptop has no copy of it: it leaves the news to others, and is not told again.
+    assert.equal((await laptop.post('ack', { ids: [], skip: news.map(e => e.id) })).status, 200);
+    assert.deepEqual((await laptop.sync()).events, []);
+
+    // In a browser: an edit is news for both; a comment is in no event, and changes the number all the same.
+    const page = await ctx.owner.load(`${app}/a/${id}`, { ready: DRAWN, timeout: 45000, ignore: IGNORE });
+    assert.equal(await writeNote(page, 'bypage', 'Written on the page', [400, 80]), 200);
+    for (const c of [desk, laptop]) await listed(c, id, "the page's edit");
+    const waiting = async c => (await c.sync()).events;
+    assert.ok(await until(async () => (await waiting(desk)).length > 0 && (await waiting(laptop)).length > 0, 15000, 200), "the page's edit is not news for both");
+    assert.equal((await desk.post('ack', { ids: (await waiting(desk)).map(e => e.id) })).status, 200);
+    assert.deepEqual(await waiting(desk), []);
+    const left = await waiting(laptop);
+    assert.ok(left.length > 0, 'one computer took the news of the other');
+    // The stream sends the laptop the same.
+    const abort = new AbortController();
+    const stream = await fetch(`${app}${LINK}events`, { headers: laptop.headers, signal: abort.signal });
+    const reader = stream.body.getReader();
+    let streamed = '';
+    assert.ok(
+      await Promise.race([
+        (async () => {
+          while (!streamed.includes('bypage')) {
+            const step = await reader.read();
+            if (step.done) return false;
+            streamed += new TextDecoder().decode(step.value);
+          }
+          return true;
+        })(),
+        sleep(10000).then(() => false),
+      ]),
+      `the stream did not send it: ${streamed}`,
+    );
+    abort.abort();
+    // The page's grouped report of the edit is over before the comment's own number is looked for.
+    await sleep(2500);
+    await desk.sync();
+    const comment = await inFrame(page, `async (base) => (await fetch(base + '_api/comments/create', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input: { anchor: '{"element":"e1"}', label: 'Note', text: 'From the e2e' } }) })).status`);
+    assert.equal(comment, 200);
+    const commented = await listed(desk, id, 'the comment');
+    const manifest = await desk.get(`manifest?id=${id}`);
+    assert.ok(manifest.files['comments.json'] && manifest.change >= commented.change);
+    await page.close();
+
+    // An action's changes have their number with its answer.
+    await sleep(2500);
+    await desk.sync();
+    const called = await desk.post('call', { id, action: 'open-artifacts.db.write', args: { writes: [{ op: 'set', path: 'elements/bycall', data: text }] } });
+    assert.equal(called.status, 200, JSON.stringify(called.body));
+    assert.ok((await desk.sync()).artifacts.some(a => a.id === id), 'no number with the answer of an action');
+
+    // Nothing changed: what a sync costs.
+    await sleep(2500);
+    await desk.sync();
+    const quiet = await desk.sync();
+    assert.deepEqual([quiet.artifacts, quiet.events], [[], []]);
+    note('link.changes with nothing new', quiet.cost);
+    // Taken off the site by one computer, gone for the other.
+    assert.equal((await desk.post('unpublish', { id })).status, 200);
+    assert.equal((await listed(laptop, id, 'the unpublished artifact')).removed, true);
+    assert.equal((await desk.get('changes?since=999999999')).reset, true);
   });
 
   it('lists 25 artifacts with as many D1 queries as one', T, async () => {

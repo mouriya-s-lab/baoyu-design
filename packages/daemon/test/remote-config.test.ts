@@ -89,7 +89,8 @@ test('auto: a new artifact is published in the background; the result says so an
   assert.equal(record(id).remote?.name, 'work');
   assert.equal(record(id).autoPublish, null);
   assert.ok(await real.host.catalog.getArtifact(id));
-  // Now the cloud address.
+  // Now the cloud address: nobody approved this computer, so what it makes is opened on the site, and is live there.
+  assert.notEqual(record(id).remote?.mode, 'local');
   const read = await tool('Artifact', { action: 'read', url: `open-artifacts://artifact/${id}` });
   assert.equal(read.view_url, `${real.app}/a/${id}`);
 });
@@ -192,4 +193,8 @@ test('without a token: an approval link in status and once in tool messages; fai
   await until(() => record(id).remote, 10_000);
   assert.equal(record(id).remote?.name, 'lan');
   assert.equal(daemon.link.cloudStatus().pending.length, 0);
+  // The person is at this computer: a local copy, opened here.
+  assert.equal(record(id).remote?.mode, 'local');
+  const here = await tool('Artifact', { action: 'read', url: `open-artifacts://artifact/${id}` });
+  assert.equal(here.view_url, daemon.viewUrl(id));
 });

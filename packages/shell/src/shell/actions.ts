@@ -3,7 +3,7 @@
  * their results written to the store and failures shown as toasts.
  */
 
-import { artifactIdOf, type ArtifactDetail, type ArtifactRequest, type ArtifactView, type FrameDeniedReason, type GrantAskEvent, type GrantsAnswerRequest, type HostDestination, type ShareView, type ShareRequest, type ShellBoot, type WebShareStatusView } from '@openartifactsai/protocol';
+import { artifactIdOf, REPLICA_EVENT, type ArtifactDetail, type ArtifactRequest, type ArtifactView, type FrameDeniedReason, type GrantAskEvent, type GrantsAnswerRequest, type HostDestination, type ShareView, type ShareRequest, type ShellBoot, type WebShareStatusView } from '@openartifactsai/protocol';
 import { errorToast, toast } from '@openartifactsai/ui';
 import { ApiError, answerOf, api, errorText, subscribeLibraryEvents } from '../lib/api.ts';
 import { folderListHref, openingFolder, readingFolder } from '../home/folder-address.ts';
@@ -35,6 +35,7 @@ import {
   problemBoot,
 } from './model.ts';
 import { applyCloudChange, cloudSentLine, isCloud, latestDetailReader, roleOf } from '../lib/cloud.ts';
+import { withEvent } from '../lib/local-copy.ts';
 import { checkHostAddress, checkName, connectFailure, publishFailure, publishedOf, unpublishFailure, type Failure, type Said } from '../lib/publish.ts';
 import { offersWebShare, webShareFailureText, type WebShareFailure } from '../lib/web-share.ts';
 import { answerOf as grantAnswerOf, coveredAsks, isRequestAsk, mediaAnswerOf, withPending, type GrantAnswer } from './grant.ts';
@@ -48,6 +49,7 @@ import { HOME_SCREEN_ATTRIBUTE, homeScreenInvitation, homeScreenStart } from './
 import { previewPlace, sharedPlace } from './place.ts';
 import { onSampleUsed, refreshUsage } from './usage-actions.ts';
 import { refreshShares, showSnapshotProgress } from './share-actions.ts';
+import { followCopy, readCopy } from './copy-actions.ts';
 import { onSendProgress, onSendTargets } from './send-actions.ts';
 import { models as modelRoutes, modelsServed, onSiteModelEvent, siteModels, siteModelsLoaded } from '../lib/models-backend.ts';
 import { onSiteMediaEnded, onSiteMediaEvent } from '../lib/media-backend.ts';
@@ -1364,6 +1366,10 @@ export function startEvents(): () => void {
         // A static entry's files changed: the page applies them itself or the frame loads again.
         if (event.paths?.length && boot.pageKind === 'static') filesChanged(event.paths);
         break;
+      case REPLICA_EVENT:
+        // Where this computer's copy stands: the whole new status.
+        if (event.id === boot.id) useShell.getState().updateCopy((copy) => withEvent(copy, event.status));
+        break;
       case 'harness/changed':
         void refreshArtifact();
         break;
@@ -1421,7 +1427,14 @@ export function startEvents(): () => void {
       default:
         break;
     }
-  }, { onOpen: refreshSite });
+  }, {
+    onOpen: () => {
+      refreshSite();
+      // What it said while the stream was away.
+      if (useShell.getState().copy.status) void readCopy();
+    },
+  });
+  const stopCopy = followCopy();
   // On a site, this browser's own calls (`lib/models-backend.ts`): the same three events, from this window.
   const stopSite = onSiteModelEvent((event) => {
     if (event.type === 'grant/ask') useShell.getState().addGrantAsk(event);
@@ -1439,6 +1452,7 @@ export function startEvents(): () => void {
     document.removeEventListener('visibilitychange', visible);
     window.removeEventListener('online', refreshSite);
     stop();
+    stopCopy();
     stopSite();
     stopMedia();
     stopMediaEnded();

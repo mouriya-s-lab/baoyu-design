@@ -5,7 +5,8 @@
  * The connection alone does not say the last one. A session that was closed, or that no longer listens, takes what is
  * sent only on its next turn, which the person has to start. The computer knows, and says so of each artifact it
  * published (`link.agents`, `Catalog.reportAgents`); its last word counts while it is connected. A computer that said
- * nothing (an older Open Artifacts) is taken to wake its agent.
+ * nothing (an older Open Artifacts) is taken to wake its agent. One that keeps its own copy and syncs it from time to
+ * time is not connected in between: pages are told when it last synced (`syncedAt`).
  */
 
 import type { TypeApiPresence } from '@openartifactsai/protocol';
@@ -44,9 +45,10 @@ export async function ownerPresence(
     if (said?.unowned) return { ...standing, presence: 'none', canSend: true, canSendSession: false, busy: false, agentName: name };
     return { ...standing, presence: 'online', canSend: true, canSendSession: true, busy: false, agentName: name, ...(said && !said.wakesIdle ? { wakesIdle: false } : {}) };
   }
+  const away = { ...standing, ...(said?.syncedAt ? { syncedAt: said.syncedAt } : {}), presence: 'offline' as const, canSend: true, busy: false, wakesIdle: false };
   // No Link, but an MCP client in recent use: its agent reads what is sent when it next calls (an MCP tool hands
   // wakes over), as a local ChatGPT does: there, not woken while it idles.
   const mcp = recentMcpToken(live, now);
-  if (mcp) return { ...standing, presence: 'offline', canSend: true, canSendSession: true, busy: false, agentName: mcp.label || DEFAULT_AGENT_NAME, wakesIdle: false };
-  return { ...standing, presence: 'offline', canSend: true, canSendSession: false, busy: false, agentName: said?.name || live[0]?.label || DEFAULT_AGENT_NAME, wakesIdle: false };
+  if (mcp) return { ...away, canSendSession: true, agentName: mcp.label || DEFAULT_AGENT_NAME };
+  return { ...away, canSendSession: false, agentName: said?.name || live[0]?.label || DEFAULT_AGENT_NAME };
 }

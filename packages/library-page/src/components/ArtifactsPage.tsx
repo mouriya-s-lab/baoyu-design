@@ -52,6 +52,7 @@ import { DESIGN_SYSTEM_TYPE, folderChainIds, folderDesignSystemChoices } from '@
 import type { PageArtifact, PageFolder, TypeTile } from '../library/routes.ts';
 import { usePageEnv, useSessionTitle } from '../env.tsx';
 import { countByType, DATES, isFiltered, NO_FILTERS, NO_PROJECT, projectChoices, projectName, sharedOn, sharingSites, SHARINGS, siteLabel, SORTS, visibleArtifacts, type Filters, type ProjectChoice } from '../filters.ts';
+import { copyMarkOf, isLocalCopy, linkOf } from '../copies.ts';
 import { isKey, type Translate } from '../i18n.ts';
 import { dragOffersLink, droppedLink, isEditableTarget, sharedLinkIn } from '../import-link.ts';
 import { ArtifactsIcon, BETA, Doodle, Drawn, Icon, ICON, inTypeOrder, svg, TileIcon, tileLook, TypeIcon, typeStyle } from '../look.tsx';
@@ -294,6 +295,7 @@ function ActionsMenu({
   move,
   inFolder,
   designDefault,
+  copy,
   template,
 }: {
   anchor: HTMLElement;
@@ -314,6 +316,8 @@ function ActionsMenu({
   inFolder?: { home: 'set' | 'unset' | null; onHome(): void; shares: Array<{ key: string; label: string; excluded: boolean; run(): void }> };
   /** A design system, where the host keeps a default of the person's own: Make my default, or Remove as my default. */
   designDefault?: { on: boolean; run(): void };
+  /** A published artifact, where the host keeps copies of them: its sync and the way it is worked on ({@link CopyItems}). */
+  copy?: { done(): void };
   /** Its template, its restriction and Save as template (ArtifactTemplate.tsx), before the host's own items. */
   template?: ReactNode;
 }) {
@@ -345,6 +349,7 @@ function ActionsMenu({
       {duplicate && item('duplicate', ICON.copy, t('action.duplicate'))}
       {item('copy', ICON.link, t('action.copy'), 'C')}
       {item('share', ICON.share, t('action.share'), 'S')}
+      {copy && <CopyItems artifact={artifact} t={t} onEnter={() => setOpen(null)} onDone={copy.done} />}
       {move &&
         acts.move &&
         (move.narrow ? (
@@ -694,7 +699,7 @@ function FolderItemMark({ mark, t }: { mark: ItemProps['mark']; t: Translate }) 
 
 /** A card's or a row's drag attributes, with the host's folders. */
 const dragOf = (artifact: PageArtifact, drag: MoveDrag | undefined) =>
-  drag && artifactActs(artifact).move ? drag.source({ kind: 'artifact', id: artifact.id }, artifact.viewUrl || undefined) : {};
+  drag && artifactActs(artifact).move ? drag.source({ kind: 'artifact', id: artifact.id }, linkOf(artifact) || undefined) : {};
 
 /** A card's tooltip: its folder, the project it was made for when its folder is somewhere else, and its conversation. */
 const hint = (artifact: PageArtifact, conversation: string) =>
@@ -745,6 +750,7 @@ function Card({ artifact, opening, conversation, now, t, onOpen, onPin, menuOpen
             <span className="oa-name">{artifact.title}</span>
             <span className="oa-meta">
               <SharedMarks artifact={artifact} t={t} />
+              <CopyState id={artifact.id} t={t} />
               <FolderItemMark mark={mark} t={t} />
               {place ? <span className="oa-place">{place} · </span> : null}
               {artifact.project ? <span className="oa-project" data-project={artifact.project}>{projectName(artifact.project)} · </span> : null}
@@ -782,11 +788,62 @@ function Row({ artifact, opening, conversation, now, t, onOpen, onPin, menuOpen,
         </span>
       </button>
       <div className="oa-row-tools">
+        <CopyState id={artifact.id} t={t} />
         <SharedMarks artifact={artifact} t={t} />
         <PinButton artifact={artifact} t={t} onPin={onPin} />
         <MoreButton artifact={artifact} t={t} menuOpen={menuOpen} onMenu={onMenu} extra="oa-act-more" />
       </div>
     </li>
+  );
+}
+
+/** The mark of a local copy with something to say: changes its site does not have yet, or something for the person to do. */
+function CopyState({ id, t }: { id: string; t: Translate }) {
+  const mark = copyMarkOf(usePage((s) => s.copies[id]), t);
+  if (!mark) return null;
+  return (
+    <span className="oa-shared" role="img" data-copy={mark.kind} title={mark.text} aria-label={mark.text}>
+      <Icon d={mark.kind === 'problem' ? ICON.warning : ICON.cloudUp} />
+    </span>
+  );
+}
+
+/** A published artifact's menu: Sync now for a local copy, and the other way of working on it. */
+function CopyItems({ artifact, t, onEnter, onDone }: { artifact: PageArtifact; t: Translate; onEnter(): void; onDone(): void }) {
+  const status = usePage((s) => s.copies[artifact.id]);
+  const busy = usePage((s) => !!s.copyBusy[artifact.id]);
+  const readCopy = usePage((s) => s.readCopy);
+  const syncCopies = usePage((s) => s.syncCopies);
+  const workOn = usePage((s) => s.workOn);
+  useEffect(() => void readCopy(artifact), [readCopy, artifact]);
+  const local = isLocalCopy(artifact);
+  const refused = !local && !!status?.localRefusal;
+  const item = (id: string, icon: ReactNode | string, label: string, run: () => void, off: boolean, value = '') => (
+    <button
+      type="button"
+      className="oa-menu-item"
+      role="menuitem"
+      data-testid={id}
+      aria-disabled={off || undefined}
+      onMouseEnter={onEnter}
+      onClick={() => {
+        if (off) return;
+        onDone();
+        run();
+      }}
+    >
+      <Icon d={icon} />
+      <span className="oa-menu-label">{label}</span>
+      {value && <span className="oa-menu-value">{value}</span>}
+    </button>
+  );
+  return (
+    <>
+      {local && item('copy-sync', ICON.refresh, t(busy ? 'copy.syncing' : 'copy.sync'), () => void syncCopies([artifact]), busy)}
+      {local
+        ? item('copy-live', ICON.globe, t('copy.workLive'), () => void workOn(artifact, 'live'), busy)
+        : item('copy-local', ICON.computer, t('copy.workLocal'), () => void workOn(artifact, 'local'), busy || !status || refused, refused ? t('copy.onlyLive') : '')}
+    </>
   );
 }
 
@@ -967,6 +1024,9 @@ export function ArtifactsPage({ canCreate, theme, platform, searchButton = true,
   const sessionTitle = useSessionTitle();
   const status = usePage((s) => s.status);
   const artifacts = usePage((s) => s.artifacts);
+  const syncCopies = usePage((s) => s.syncCopies);
+  const syncingCopies = usePage((s) => Object.keys(s.copyBusy).length > 0);
+  const localCopies = useMemo(() => (api.copies ? artifacts.filter(isLocalCopy) : []), [api, artifacts]);
   const types = usePage((s) => s.types);
   const starting = usePage((s) => s.starting);
   const startFill = usePage((s) => s.startFill);
@@ -1459,6 +1519,23 @@ export function ArtifactsPage({ canCreate, theme, platform, searchButton = true,
       <Icon d={layout === 'grid' ? ICON.list : ICON.grid} size={18} />
     </button>
   );
+  /** Every local copy, synced at once; there when there is one. */
+  const syncTool = localCopies.length > 0 && (
+    <button
+      type="button"
+      className="oa-tool"
+      data-testid="sync-all"
+      data-busy={syncingCopies}
+      aria-disabled={syncingCopies || undefined}
+      aria-label={t(syncingCopies ? 'copy.syncing' : 'copy.syncAll')}
+      title={t(syncingCopies ? 'copy.syncing' : 'copy.syncAll')}
+      onClick={() => {
+        if (!syncingCopies) void syncCopies(localCopies);
+      }}
+    >
+      <Icon d={ICON.refresh} size={18} />
+    </button>
+  );
   const newTool = (newArtifacts || canImport || newFolders) && createButton && (
     <button
       type="button"
@@ -1486,6 +1563,7 @@ export function ArtifactsPage({ canCreate, theme, platform, searchButton = true,
   const libraryTools = (
     <>
       {searching || query ? searchField : searchTool}
+      {syncTool}
       {filterTool}
       {layoutTool}
     </>
@@ -1589,6 +1667,7 @@ export function ArtifactsPage({ canCreate, theme, platform, searchButton = true,
       {narrowAll && (
         <div className="oa-tools">
           {!(searching || query) && searchTool}
+          {syncTool}
           {filterTool}
           {layoutTool}
           {newTool}
@@ -1978,6 +2057,7 @@ export function ArtifactsPage({ canCreate, theme, platform, searchButton = true,
               }}
             />
           }
+          {...(api.copies && actionsFor.published ? { copy: { done: () => setPopup(null) } } : {})}
           {...(inFolderActs(actionsFor) ? { inFolder: inFolderActs(actionsFor)! } : {})}
           {...(api.designDefault && actionsFor.type === DESIGN_SYSTEM_TYPE
             ? {

@@ -201,8 +201,8 @@ export interface ConvertText {
 }
 
 /**
- * The conversion's confirmation, from the daemon's facts: to live, the site's copy becomes the original and this
- * folder a working copy, people sign in (`guests: false`), the old link redirects; back to a snapshot, the latest is
+ * The conversion's confirmation, from the daemon's facts: to live, it is published and this folder stays as a copy
+ * that syncs with the site, people sign in (`guests: false`), the old link redirects; back to a snapshot, the latest is
  * brought first, then what stops (comments and editing on the site). `newLink`: back to a snapshot that never was
  * one on the site (`convert.url` is then the live artifact's address): it gets a link of its own.
  */
@@ -584,6 +584,8 @@ export function cardSummary(card: ShareSiteView, type?: string): Said {
   }
   if (target) {
     if (target.state === 'working') return { key: 'shareCardWorking' };
+    // Nothing failed: both sides changed the same thing, and nothing is sent until the person chooses.
+    if (target.error?.code === 'conflict' && target.sync === 'live') return { key: 'shareCardConflict' };
     if (target.state === 'failed') return { key: 'shareCardFailed' };
     if (target.sync === 'snapshot') return { key: 'shareCardSnapshot' };
     if (target.shared === null) return { key: 'shareUnknown' };

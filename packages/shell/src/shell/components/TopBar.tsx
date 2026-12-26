@@ -1,6 +1,6 @@
 /**
- * The Shell's bar: the host's home button (`caps.home`), the title menu, the working indicator and the page's save
- * state on the left; who else is here, History, Share, Translate (when the page
+ * The Shell's bar: the host's home button (`caps.home`), the title menu, how a local copy of a published artifact
+ * stands (./CopyStatus.tsx), the working indicator and the page's save state on the left; who else is here, History, Share, Translate (when the page
  * can be translated; hidden for now), comments, Ask agent and Close on the right. A snapshot view (`boot.snapshot`) shows the home
  * link, the title (which opens the snapshot's menu) and the read-only mark on
  * the left, and the embedding page's main action on the right.
@@ -23,6 +23,7 @@ import { useBoot, useShell } from '../store.ts';
 import { Peers } from './Peers.tsx';
 import { SharePanel } from './SharePanel.tsx';
 import { CommentsButton } from './CommentsButton.tsx';
+import { CopyStatus } from './CopyStatus.tsx';
 import { TitleMenu } from './TitleMenu.tsx';
 import { TranslateButton } from './TranslateButton.tsx';
 import { AiBadge } from './AiBadge.tsx';
@@ -238,6 +239,7 @@ export function TopBar() {
         {bar.title === 'snapshot-menu' ? <SnapshotTitleMenu title={title ?? ''} />
           : bar.title === 'text' ? <span {...(bar.snapshot && { title, 'data-shell-title': '' })} className={cn('truncate font-medium', bar.snapshot && 'min-w-0 px-2')}>{title}</span>
           : <TitleMenu />}
+        {bar.copy ? <CopyStatus /> : null}
         {bar.working ? <Working /> : null}
         {bar.saveState ? <SaveState /> : null}
         {bar.readOnlyMark ? <SnapshotReadOnly /> : null}

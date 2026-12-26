@@ -134,17 +134,18 @@ export function roomFiles(site: Pick<AgentSite, 'room'>): ArtifactFiles {
   return {
     manifest: (id) => site.room(id).manifest(),
     read: (id, path) => site.room(id).readFile(path),
-    write: (id, writes, author) => site.room(id).writeFiles(writes, author),
+    write: (id, writes, author, options) => site.room(id).writeFiles(writes, author, options),
   };
 }
 
 /** Page artifacts' declared capabilities through their object (the Node site's `pageServices`). */
-export function roomPageServices(site: Pick<AgentSite, 'room'>, events: Pick<AppCtx['events'], 'emit'>): PageServices {
+export function roomPageServices(site: Pick<AgentSite, 'room'>, events: Pick<AppCtx['events'], 'emit'>, catalog: Pick<AppCtx['catalog'], 'noteChange'>): PageServices {
   return {
     capabilities: (id) => site.room(id).capabilities(),
-    async setCapabilities(id, capabilities, author) {
-      const changed = await site.room(id).setCapabilities(capabilities);
-      if (changed && author !== LINK_AUTHOR) events.emit('artifact-changed', { id, author, capabilities });
+    async setCapabilities(id, capabilities, author, from) {
+      if (!(await site.room(id).setCapabilities(capabilities))) return;
+      await catalog.noteChange(id);
+      if (author !== LINK_AUTHOR || from !== undefined) events.emit('artifact-changed', { id, author, capabilities, ...(from === undefined ? {} : { from }) });
     },
   };
 }
@@ -160,7 +161,7 @@ function contentTitle(site: AgentSite, id: string, type: string, paths?: string[
 export function cloudflareLinkServices(site: AgentSite, ctx: AppCtx): LinkServices {
   const siteTypes = site.siteTypes?.();
   return {
-    ...(site.pages ? { pages: roomPageServices(site, ctx.events) } : {}),
+    ...(site.pages ? { pages: roomPageServices(site, ctx.events, ctx.catalog) } : {}),
     ...(siteTypes ? { siteTypes } : {}),
     titles: ctx.titles,
     files: roomFiles(site),
@@ -306,7 +307,7 @@ export function mcpTypesOf(entries: readonly TypeEntry[], frames?: FrameBuild | 
 export function cloudflareMcpServices(site: AgentSite, ctx: AppCtx, types: McpTypeService, fetcher: McpServices['cimd']['fetch'] = (url, init) => fetch(url, init)): McpServices {
   return {
     types,
-    ...(site.pages ? { pages: roomPageServices(site, ctx.events) } : {}),
+    ...(site.pages ? { pages: roomPageServices(site, ctx.events, ctx.catalog) } : {}),
     create: (artifact) => site.room(artifact.id).create(artifact.type, artifact.title),
     files: roomFiles(site),
     action: (id, name, args) => site.room(id).action(name, args),

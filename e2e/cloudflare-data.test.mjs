@@ -149,6 +149,9 @@ describe('cloudflare: published dashboard live data under wrangler dev', { skip:
     const published = await cli(['publish', folder]);
     assert.equal(published.code, 0, published.stderr);
     assert.match(published.stdout, /^Its live data was not published: /m);
+    // Edited on the site from here on: Refresh there reaches this computer at once.
+    const live = await cli(['sync', id, '--live']);
+    assert.equal(live.code, 0, live.stdout + live.stderr);
     const daemonState = JSON.parse(fs.readFileSync(path.join(home, 'daemon.json'), 'utf8'));
     const confirmed = await fetch(`${daemonState.url}/api/open-artifacts.artifacts.data`, {
       method: 'POST',

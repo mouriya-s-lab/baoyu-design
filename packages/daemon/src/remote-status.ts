@@ -3,11 +3,13 @@
  * print it.
  */
 
+import type { ReplicaMode, ReplicaState } from '@openartifactsai/protocol';
 import type { CloudStatus, RemoteStatus } from './link.ts';
 
 /**
  * `open-artifacts remote status` for people: per remote, who is signed in and whether the host answers, then each
- * published artifact with its web address and its sync state (in sync, changes waiting, or why it failed). With
+ * published artifact with its web address and its sync state (in sync, changes waiting, or why it failed; a copy on this
+ * computer waits for its next sync, a live one is sent as it changes). With
  * `cloud`, also which remote is the default (when there are several), the approval a preset remote waits for, and
  * automatic publishing with what it has not got onto its site yet. `--json` prints {@link RemoteStatus} instead.
  */
@@ -19,7 +21,7 @@ export function remoteStatusText(remotes: readonly RemoteStatus[], cloud?: Cloud
   if (!remotes.length) return ['No remotes. Add one: open-artifacts remote add <name> <https://host>', ...tail].join('\n\n');
   const blocks = remotes.map((remote) => {
     const who = remote.signedIn ? `signed in as ${remote.user?.email || remote.user?.name || remote.user?.id || 'you'}` : 'not signed in';
-    const link = !remote.signedIn ? '' : !remote.reachable ? ', not reachable' : remote.connected ? ', connected' : ', connecting';
+    const link = !remote.signedIn ? '' : !remote.reachable ? ', not reachable' : remote.connected ? ', connected' : remote.idle ? ', connects when something syncs' : ', connecting';
     const mark = remote.default && remotes.length > 1 ? ' [default]' : '';
     const lines = [`${remote.name} (${remote.host})${mark}: ${who}${link}`];
     if (remote.insecure) lines.push('  plain http: not encrypted, only for a network you trust');
@@ -28,9 +30,13 @@ export function remoteStatusText(remotes: readonly RemoteStatus[], cloud?: Cloud
     if (remote.note) lines.push(`  ${remote.note}`);
     if (!remote.artifacts.length) lines.push('  nothing published');
     for (const artifact of remote.artifacts) {
-      const waiting = artifact.pending.length ? `${artifact.pending.length} change${artifact.pending.length === 1 ? '' : 's'} waiting` : '';
+      const { mode, state: sync } = artifact as { mode?: ReplicaMode; state?: ReplicaState };
+      const copy = mode === 'local';
+      const waiting = artifact.pending.length ? `${artifact.pending.length} change${artifact.pending.length === 1 ? '' : 's'} waiting${copy ? ' for the next sync' : ''}` : '';
       const state = artifact.lastError
-        ? `sync failed (${artifact.code ?? 'error'}): ${artifact.lastError}${waiting ? `; ${waiting}` : ''}`
+        ? sync === 'conflict'
+          ? `${artifact.lastError} open-artifacts sync ${artifact.id} lists what to choose`
+          : `sync failed (${artifact.code ?? 'error'}): ${artifact.lastError}${waiting ? `; ${waiting}` : ''}`
         : waiting || `in sync${artifact.lastSyncAt ?? artifact.syncedAt ? ` (${artifact.lastSyncAt ?? artifact.syncedAt})` : ''}`;
       lines.push(`  ${artifact.id}  ${JSON.stringify(artifact.title)}  ${artifact.view_url}`, `    ${state}`);
     }

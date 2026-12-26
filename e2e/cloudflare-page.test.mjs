@@ -173,6 +173,9 @@ describe('cloudflare: a page artifact on the product Worker under wrangler dev, 
     const published = await cli(['publish', id]);
     assert.equal(published.code, 0, published.stdout + published.stderr);
     assert.equal(published.stdout.trim().split('\n')[0], `Published to cloud: ${app}/a/${id}`);
+    // Edited on the site from here on: what follows is about changes that travel at once.
+    const live = await cli(['sync', id, '--live']);
+    assert.equal(live.code, 0, live.stdout + live.stderr);
     const second = await artifactTool({ action: 'publish', type_url: 'open-artifacts://type/page', title: 'Other page', open: 'never' });
     await artifactTool({ action: 'publish', url: second.url, files: { 'index.html': '<!doctype html><title>Other page</title><p>other</p>', 'secret.txt': 'other artifact' } });
     const otherId = /art_[0-9a-z]+/.exec(second.url)?.[0];
@@ -267,7 +270,7 @@ describe('cloudflare: a page artifact on the product Worker under wrangler dev, 
       fetch(`${app}/api/open-artifacts.link.${name}`, { method: body === undefined ? 'GET' : 'POST', headers: { authorization: `Bearer ${linkToken}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const hello = await (await link('hello')).json();
     // The product Worker runs pages and published types, and shares from the computer.
-    assert.deepEqual(hello.features, { requests: 1, agents: 1, pages: 1, types: 1, share: 1, folders: 1, eventSocket: 1 }, JSON.stringify(hello));
+    assert.deepEqual(hello.features, { requests: 1, agents: 1, sync: 1, pages: 1, types: 1, share: 1, folders: 1, eventSocket: 1 }, JSON.stringify(hello));
     const declared = () => JSON.parse(local('.artifact.json') ?? '{}').capabilities;
     const now = declared();
     assert.equal((await link('capabilities', { id, capabilities: now })).status, 200);

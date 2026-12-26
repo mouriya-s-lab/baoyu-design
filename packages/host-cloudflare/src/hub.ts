@@ -800,7 +800,7 @@ export class SiteHub {
     if (link) {
       const agent = await linkAgentOf(request, ctx);
       if (agent instanceof Response) return agent;
-      return this.#sockets!.openLink(agent.user.id, agent.id, await linkCursorOf(request, ctx.catalog, agent.user.id));
+      return this.#sockets!.openLink(agent.user.id, agent.id, await linkCursorOf(request, ctx.catalog, agent.user.id, agent.id));
     }
     if (request.headers.get('origin') !== new URL(this.#options.config.appOrigin).origin) {
       throw httpError('not_granted', 'The event socket is for the pages of this site.', { status: 403 });

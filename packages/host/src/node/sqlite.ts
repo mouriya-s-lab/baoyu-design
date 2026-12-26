@@ -12,7 +12,7 @@
 
 import { chmodSync, closeSync, existsSync, openSync } from 'node:fs';
 import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
-import type { SqlDriver, SqlStatement, SqlValue } from '../core/types.ts';
+import type { SqlDriver, SqlResult, SqlStatement, SqlValue } from '../core/types.ts';
 
 export interface SqliteDriver extends SqlDriver {
   /** The underlying database (for tests and maintenance). */
@@ -59,11 +59,16 @@ export function openSqlite(path: string): SqliteDriver {
     async run(sql: string, params?: SqlValue[]): Promise<{ changes: number }> {
       return { changes: Number(prepare(sql).run(...bind(params)).changes) };
     },
-    async batch(statements: SqlStatement[]): Promise<void> {
+    async batch(statements: SqlStatement[]): Promise<SqlResult[]> {
       db.exec('BEGIN IMMEDIATE');
       try {
-        for (const { sql, params } of statements) prepare(sql).run(...bind(params));
+        const results = statements.map(({ sql, params }): SqlResult => {
+          if (!/\bRETURNING\b/i.test(sql)) return { changes: Number(prepare(sql).run(...bind(params)).changes), rows: [] };
+          const rows = prepare(sql).all(...bind(params)) as SqlResult['rows'];
+          return { changes: rows.length, rows };
+        });
         db.exec('COMMIT');
+        return results;
       } catch (error) {
         db.exec('ROLLBACK');
         throw error;

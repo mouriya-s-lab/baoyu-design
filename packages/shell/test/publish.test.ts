@@ -80,6 +80,7 @@ describe('published state', () => {
   it('says how a remote stands', () => {
     assert.equal(remoteState(remote()), 'connected');
     assert.equal(remoteState(remote({ connected: false })), 'connecting');
+    assert.equal(remoteState(remote({ connected: false, idle: true })), 'connected');
     assert.equal(remoteState(remote({ reachable: false })), 'unreachable');
     assert.equal(remoteState(remote({ signedIn: false, reachable: false })), 'signed_out');
   });

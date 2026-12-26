@@ -14,7 +14,7 @@
  */
 
 import { uiText } from '../i18n/locale.ts';
-import { draftedText } from '@openartifactsai/editor-kit';
+import { draftedText, syncedShort } from '@openartifactsai/editor-kit';
 import { isArtifactError, type AgentSendResult } from '@openartifactsai/runtime';
 
 /** Where a request stands. */
@@ -36,6 +36,8 @@ export const ASK_STATUS_LABELS: Readonly<Record<AskStatus, string>> = {
 
 interface AskLabelOptions {
   wakesIdle?: boolean;
+  /** The owner's computer syncs from time to time: the request goes with its next sync. */
+  syncedAt?: string;
   waitingForPerson?: boolean;
   drafted?: boolean;
   uncertain?: boolean;
@@ -64,7 +66,8 @@ export function sendMayHaveArrived(error: unknown): boolean {
 
 /** An idle agent that is not woken will see the queued request on its next turn. */
 export function askStatusLabel(status: AskStatus, options: AskLabelOptions = {}): string {
-  const { wakesIdle, waitingForPerson, drafted, uncertain, thread } = options;
+  const { wakesIdle, syncedAt, waitingForPerson, drafted, uncertain, thread } = options;
+  if (status === 'queued' && syncedAt) return syncedShort();
   if (status === 'queued' && wakesIdle === false) return uiText('Queued for its next turn');
   if (status === 'delivered' && drafted) return draftedText().label;
   if (waitingForPerson && (status === 'working' || status === 'delivered')) return uiText('The agent needs you in the chat.');

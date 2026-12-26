@@ -19,6 +19,8 @@ export interface WorkingState {
   wakesIdle: boolean;
   /** `true`: no agent session owns this artifact yet. */
   unowned?: boolean;
+  /** On a site: when the owner's computer last synced its copy; a request goes with its next sync. */
+  syncedAt?: string;
   /** The agent asked the person something and its work waits on the answer (it still counts as working). */
   waitsOnYou: boolean;
   asked: AskedRequest | null;

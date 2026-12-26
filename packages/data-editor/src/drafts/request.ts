@@ -57,8 +57,8 @@ export async function askAgent({ title, request, selection }: PageRequest): Prom
 
 /** Says how the host took a request, as a toast. */
 export function sayAgentResult(result: AgentSendResult): void {
-  const { name, wakesIdle } = useAgentActivity.getState();
-  toast.add(agentResultMessage(result, 'this dashboard', { name, wakesIdle }));
+  const { name, wakesIdle, syncedAt } = useAgentActivity.getState();
+  toast.add(agentResultMessage(result, 'this dashboard', { name, wakesIdle, syncedAt }));
 }
 
 /** Sends a request; says how the host took it unless it reached the agent. True when it was handed off. */

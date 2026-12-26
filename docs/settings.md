@@ -128,7 +128,7 @@ every app and project on this computer. Only what you changed is in it. The keys
 
 Its other keys (types, trusted projects, sites, the port, the runtime) have commands of their own: see
 [Making your own artifact types](custom-types.md), [Connecting your computers and agents](connecting-agents.md) and
-[Runtime and updates](integrating/runtime.md); `sharing` (the sites artifacts are shared to, the default site, whether sharing to the web is on, automatic sharing) is in
+[Runtime and updates](integrating/runtime.md); `sharing` (the sites artifacts are shared to, the default site, whether sharing to the web is on, automatic sharing, when [local copies](connecting-agents.md#when-it-syncs) sync) is in
 [Sharing an artifact to the web](sharing.md#settings); the older `share`, `cloud` and `remotes` keys it replaces are still read. An install preset (`preset.json`) is a different thing: it gives a
 computer its site at install time and sets nothing on this page.
 
@@ -223,10 +223,13 @@ open-artifacts config unset artifactsLocation [--local | --project]
 ```
 
 - **Keys:** `artifactsLocation`, `artifactsDir`, `homeWorkspace`, `serverPort`, `agentAccess`, `sharing.enabled`,
-  `sharing.defaultSite`, `sharing.autoShare`, the older `share.endpoint` and `share.enabled` (written as the
-  `sharing` keys that replaced them), `orca.wakeIdleAgents`, `orca.wakeLine`, `language` (the [pages' language](library.md): `en`, `zh-CN`, `pt-BR` or `ko`), `statistics` (the [anonymous statistics](statistics.md): `on` or `off`) and `templateAttribution` (whether templates add Open Artifacts attribution in artifact metadata: `on` or `off`). `--project` and `--local` take the
+  `sharing.defaultSite`, `sharing.autoShare`, `sharing.sync`, `sharing.syncEvery`, the older `share.endpoint` and
+  `share.enabled` (written as the `sharing` keys that replaced them), `orca.wakeIdleAgents`, `orca.wakeLine`, `language` (the [pages' language](library.md): `en`, `zh-CN`, `pt-BR` or `ko`), `statistics` (the [anonymous statistics](statistics.md): `on` or `off`) and `templateAttribution` (whether templates add Open Artifacts attribution in artifact metadata: `on` or `off`). `--project` and `--local` take the
   first two. The `sharing` keys are about [sharing an artifact to the web](sharing.md#settings), the `orca` keys about
   [waking agents in Orca's terminals](#your-file); only your own file has them.
+- **When local copies sync:** `sharing.sync` is `auto` (the default) or `manual`, and `sharing.syncEvery` is a number of
+  minutes from 5 to 1440, or 0 (the default) for never on a timer. They are about the
+  [copy on your computer](connecting-agents.md#when-it-syncs) of an artifact you published.
 - **Which project:** the one the current folder is in; `--workspace <dir>` names another. `--harness <name>` makes
   `list` and `get` answer for that app's sessions (`--harness claude-code`).
 - `list` gives each value a `source`: `local` (you, for this project), `project` (its file), `user` (you),

@@ -26,7 +26,7 @@ Check available types silently with `Artifact {action: "list", scope: "types"}` 
 
 | Tool | Actions | Purpose |
 | --- | --- | --- |
-| `Artifact` | `quickstart`, `list`, `publish`, `read`, `open`, `call`, `adopt`, `import`, `delete`, `share` | Discover types/artifacts, create/update project files, invoke type actions (`check`, `upload`, `context`, `snapshot`, `capture`, `read`, `update`, `export`, `import`, `asking`, …; a page's `capture` mirrors a web page into its folder on this computer), open pages/panels, make a local copy of an artifact shared to the web from its copy link, or of a design canvas, slide deck, design system or page shared on claude.ai from its link (`import`). |
+| `Artifact` | `quickstart`, `list`, `publish`, `read`, `open`, `call`, `adopt`, `import`, `delete`, `share`, `sync` | Discover types/artifacts, create/update project files, invoke type actions (`check`, `upload`, `context`, `snapshot`, `capture`, `read`, `update`, `export`, `import`, `asking`, …; a page's `capture` mirrors a web page into its folder on this computer), open pages/panels, make a local copy of an artifact shared to the web from its copy link, or of a design canvas, slide deck, design system or page shared on claude.ai from its link (`import`), and bring the local copy of a published artifact and its site together ([`sync`](#a-published-artifact-and-its-local-copy-sync)). |
 | `ArtifactData` | `get`, `list`, `query`, `set`, `update`, `delete`, `str_replace`, `batch` | Read and atomically write JSON documents for `db`-backed types (`whiteboard`, `data`, `motion`). |
 | `ArtifactComments` | `read`, `reply`, `resolve`, `reopen`, `wait` | Read comment threads, reply as the agent, resolve/reopen threads, or block waiting for user comments. |
 | `ShowArtifact` | `{url?}` | Available in apps that declare MCP Apps (`io.modelcontextprotocol/ui`). Pass the artifact's `url` to show it in chat. Omit `url` for the Open Artifacts library. |
@@ -336,6 +336,36 @@ Users actively edit artifacts in the live browser page between turns. Always gua
   - On `sheets` / `docs` `update`: pass the current revision (`base` / `ifRev`).
   - If a write returns a conflict, re-read the current state, merge your change, and retry. `executionStatus: "not_executed"` on it means nothing was written.
 - **Workspace-confined apps**: Some apps start the daemon with `OPEN_ARTIFACTS_WORKSPACE_FOLDERS_ONLY=1`. There a folder or a file path outside your workspace (an action's `file` / `out`, ArtifactData's `file_path` / `out_file`) answers `not_granted`; use a path inside the workspace.
+
+### A published artifact and its local copy (`sync`)
+
+An artifact published to a site keeps a whole copy on this computer, except docs and sheets
+([how it works for the person](connecting-agents.md#the-copy-on-your-computer)). Its results have `cloud`. Work on it as on
+any other artifact: files, `ArtifactData`, comments, snapshots and exports are the copy's, and need no connection.
+
+- `view_url` opens the copy on this computer. To give someone a link, use `cloud.view_url`, the address on the site.
+- It syncs by itself after your turn. Do not sync after each write. Call `Artifact {action: "sync", url}` when the person
+  wants the changes on the site now, or asks for what others did there.
+- The answer's `summary` says what was sent, received and joined, or why nothing was, and `fix` what to do about a sync
+  that failed. When the site did not answer, tell the person: the changes stay in the copy and are sent later. Do not call
+  it in a loop.
+- When both sides changed the same thing, nothing of the artifact is sent and the answer has `conflicts`. Each has its
+  `path`, `kind` (`changed`, `deleted-here`, `deleted-there`), `offers`, and `files`: the versions `base` (what both sides
+  last had), `local` and `site`, as paths under `root`, `null` where a side has no such file. Read them, write the joined
+  file at `path`, and answer every conflict in one call:
+
+  ```
+  Artifact {action: "sync", url, answers: [{path: "slides/title.html", use: "mine"}]}
+  ```
+
+  `mine` takes the file as it is in the folder now, `site` the site's, and `both` (when offered) keeps both as two items.
+  Ask the person first when a choice would drop what someone wrote. Until then the results of your writes say in `notes`
+  that the sync waits; you can go on editing.
+- `mode: "live"` makes the artifact edited on the site from now on, `mode: "local"` makes it a copy here again. Pass either
+  only when the person asks. While it is live, `view_url` is the site's address, and what you write is there within
+  seconds.
+- In a terminal: `open-artifacts sync [<id>] [--mine|--site|--both <path>…] [--live|--local] [--json]`, and
+  `open-artifacts pull <link>` for the copy of an artifact the person made on another computer.
 
 ## 5. Handling comments & "Send to agent"
 

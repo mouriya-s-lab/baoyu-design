@@ -38,6 +38,7 @@ import {
 import {
   builtinStartOf,
   LIBRARY_ROUTES,
+  REPLICA_ROUTES,
   adoptLegacyEnvelope,
   hostToShellOf,
   isShellMessage,
@@ -48,6 +49,8 @@ import {
   type HomeToHost,
   type HostCaps,
   type HostLibraryFilter,
+  type ReplicaStatus,
+  type ReplicaSyncResult,
   type RuntimeStatus,
   type SessionModelsResult,
   type StartSessionResult,
@@ -119,6 +122,11 @@ export function daemonApi(
     restore: async (trash) => shape(await post<ArtifactView>(LIBRARY_ROUTES.restore, { id: trash })),
     duplicate: async (id) => shape(await post<ArtifactView>(LIBRARY_ROUTES.duplicate, { id })),
     designDefault: async (id, on) => void (await post(LIBRARY_ROUTES.designSystemsDefault, { id, level: 'you', on })),
+    copies: {
+      status: (id) => get<ReplicaStatus>(REPLICA_ROUTES.status, { id }),
+      sync: (id) => post<ReplicaSyncResult>(REPLICA_ROUTES.sync, { id }),
+      mode: (id, mode) => post<ReplicaStatus>(REPLICA_ROUTES.mode, { id, mode }),
+    },
     // The daemon downloads the share, or the claude.ai artifact, into a new artifact where new ones go (`artifacts.import`
     // with a `url`); its `notes` say what the copy left out.
     importLink: async (link) => importedView(await post<ArtifactView & { notes?: unknown }>(LIBRARY_ROUTES.import, { url: link }), harness()),

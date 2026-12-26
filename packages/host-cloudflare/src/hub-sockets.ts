@@ -264,6 +264,7 @@ export class HubSockets {
           markOutboxDelivered: async (...args) => (await catalog()).markOutboxDelivered(...args),
         },
         userId: user,
+        computer: token,
         cursor: attachment.cursor,
         log,
         send: (event) => this.#send(ws, event),

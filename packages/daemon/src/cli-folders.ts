@@ -187,7 +187,7 @@ function factsText(facts: FolderShareFacts): string {
       : [`Sharing the folder ${facts.id} on ${facts.site} (${facts.endpoint}): anyone with its link can open each artifact in it and in its subfolders.`];
   if (facts.folders) lines.push(`Subfolders: ${facts.folders}.`);
   if (facts.reused.length) lines.push(`${facts.sync === 'live' ? 'Live there already' : 'Already shared there, used as they are'}: ${facts.reused.join(', ')}.`);
-  if (facts.publishes?.length) lines.push(`Published there now (the site's copy becomes the original): ${facts.publishes.join(', ')}.`);
+  if (facts.publishes?.length) lines.push(`Published there now (this computer keeps copies that sync with the site): ${facts.publishes.join(', ')}.`);
   if (facts.uploads.length) lines.push(`Uploaded now (${facts.uploads.length}, shared through the folder): ${facts.uploads.map((u) => `${u.artifact} (${u.files} file(s), ${u.bytes} bytes)`).join(', ')}.`);
   for (const s of facts.skipped) lines.push(`Left out: ${s.item}: ${s.message}`);
   if (facts.places && facts.places.left !== null) lines.push(`It takes ${facts.places.needed} of the ${facts.places.left} share(s) the account has left.`);

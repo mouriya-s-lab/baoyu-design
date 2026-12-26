@@ -558,7 +558,13 @@ export class Tabs {
     }
   }
 
-  /** An open local tab of an artifact that is now published (and its site reachable): loaded again, to the site. */
+  /** An open tab on the site's page of an artifact that is worked on here now (a local copy): the page here. */
+  followLocal(id: string) {
+    const tab = this.tabs.get(id);
+    if (tab?.kind === 'server') void this.toLocal(tab, 'it is a local copy now');
+  }
+
+  /** An open local tab of an artifact that is edited on its site now (and the site reachable): loaded again, to the site. */
   async followPublished(id: string) {
     const tab = this.tabs.get(id);
     if (!tab || tab.kind !== 'local' || tab.status === 'missing' || unsavedOf(tab)) return false;

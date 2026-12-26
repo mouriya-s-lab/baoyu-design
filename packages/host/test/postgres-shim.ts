@@ -11,7 +11,7 @@ import { randomBytes } from 'node:crypto';
 import { after } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import pg from 'pg';
-import type { SqlDriver, SqlStatement, SqlValue } from '../src/core/types.ts';
+import type { SqlDriver, SqlResult, SqlStatement, SqlValue } from '../src/core/types.ts';
 import { parseDatabaseEnv } from '../src/node/database-env.ts';
 import { BOOLEAN_TYPE, BYTES_TYPE, fromPostgres, NUMBER_TYPES, postgresSql, toPostgres } from '../src/node/postgres-sql.ts';
 
@@ -72,8 +72,14 @@ async function inProcess(): Promise<SqlDriver> {
       run(async () => {
         await db.exec('BEGIN');
         try {
-          for (const { sql, params } of statements) await db.query(postgresSql(sql), toPostgres(params));
+          const results: SqlResult[] = [];
+          for (const { sql, params } of statements) {
+            const result = await db.query<SqlResult['rows'][number]>(postgresSql(sql), toPostgres(params));
+            // PGlite counts no rows for `INSERT … RETURNING`'s own answer: what came back is what was written.
+            results.push({ changes: result.affectedRows || result.rows.length, rows: result.rows });
+          }
           await db.exec('COMMIT');
+          return results;
         } catch (error) {
           await db.exec('ROLLBACK');
           throw error;
@@ -169,12 +175,17 @@ async function onRealServer(url: string): Promise<SqlDriver> {
     run: async (sql, params) => ({ changes: (await query(sql, params)).rowCount ?? 0 }),
     batch: (statements: SqlStatement[]) =>
       statements.length === 0
-        ? Promise.resolve()
+        ? Promise.resolve([])
         : run(async (client) => {
             await client.query('BEGIN');
             try {
-              for (const { sql, params } of statements) await client.query(postgresSql(sql), toPostgres(params));
+              const results: SqlResult[] = [];
+              for (const { sql, params } of statements) {
+                const result = await client.query(postgresSql(sql), toPostgres(params));
+                results.push({ changes: result.rowCount ?? 0, rows: result.rows as SqlResult['rows'] });
+              }
               await client.query('COMMIT');
+              return results;
             } catch (error) {
               await client.query('ROLLBACK').catch(() => undefined);
               throw error;

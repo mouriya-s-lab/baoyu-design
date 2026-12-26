@@ -48,10 +48,12 @@ describe('a published artifact while its site is idle or away', { skip: skip() }
     removeTmp();
   });
 
-  it('an idle board asks the site nothing; a change on either side still travels', T, async () => {
+  it('an idle live board asks the site nothing; a change on either side still travels', T, async () => {
     const { computer, site } = ctx;
     const { id, folder } = await computer.adopt(sample('whiteboard', 'elements'), 'whiteboard', 'idle-board');
     await computer.ok(['publish', folder]);
+    // Live: its event stream stays open. What a local copy asks is in `host-local-copies.test.mjs`.
+    await computer.ok(['sync', id, '--live']);
     const quiet = async () => {
       const had = site.relay.requests.length;
       await sleep(3000);

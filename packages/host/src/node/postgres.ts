@@ -20,7 +20,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import pg from 'pg';
 import { ConfigError } from '../core/config.ts';
-import type { SqlDriver, SqlStatement, SqlValue } from '../core/types.ts';
+import type { SqlDriver, SqlResult, SqlStatement, SqlValue } from '../core/types.ts';
 import { AZURE_POSTGRES, azureTokens, type AzureTokens } from './azure-identity.ts';
 import { describeDatabase, type PostgresSettings } from './database-env.ts';
 import type { SiteLease } from './lease.ts';
@@ -221,16 +221,19 @@ export function openPostgres(settings: PostgresSettings, options: PostgresOption
     async run(sql: string, params?: SqlValue[]): Promise<{ changes: number }> {
       return { changes: (await query(sql, params)).rowCount ?? 0 };
     },
-    async batch(statements: SqlStatement[]): Promise<void> {
-      if (statements.length === 0) return;
-      await onWriter(async (client) => {
+    async batch(statements: SqlStatement[]): Promise<SqlResult[]> {
+      if (statements.length === 0) return [];
+      return onWriter(async (client) => {
         await client.query('BEGIN');
         try {
+          const results: SqlResult[] = [];
           for (const { sql, params } of statements) {
-            await client.query(statement(sql).text, toPostgres(params));
+            const result = await client.query(statement(sql).text, toPostgres(params));
+            results.push({ changes: result.rowCount ?? 0, rows: result.rows as SqlResult['rows'] });
             answeredAt = Date.now();
           }
           await client.query('COMMIT');
+          return results;
         } catch (error) {
           await client.query('ROLLBACK').catch(() => undefined);
           throw error;

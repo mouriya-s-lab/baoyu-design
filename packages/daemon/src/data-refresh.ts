@@ -25,6 +25,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DEFAULT_DATA_REFRESH_MINUTES, type ArtifactRecord, type DataRefreshResult, type OpenArtifactsSettings } from '@openartifactsai/protocol';
+import { isLocalCopy } from './replica/mode.ts';
 import type { ArtifactStore } from './store.ts';
 
 /** The Data type's id. */
@@ -222,7 +223,8 @@ export class DataRefresher {
       state.lastAt = this.now();
       state.lastError = result.failed.length ? result.failed.map((f) => f.reason).join(' ') : null;
       this.o.log(`data: ${record.id}: refreshed (${reason}): ${result.refreshed.length} quer${result.refreshed.length === 1 ? 'y' : 'ies'}${result.failed.length ? `, ${result.failed.length} failed: ${state.lastError}` : ''}`);
-      await this.o.sync(record.id).catch(() => undefined);
+      // A local copy's new answers go with its next sync, but for those the site asked for or the person waits for.
+      if (!(reason === 'timer' && isLocalCopy(record))) await this.o.sync(record.id).catch(() => undefined);
       return result;
     } catch (error) {
       // The type server could not run it at all: the snapshot on the host stays as it was. Tried again by the timer.

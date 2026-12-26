@@ -98,8 +98,8 @@ export async function sendAsk(words: string, selection: RequestSelection): Promi
   closeAskBox();
   if (result.status === 'delivered' && !result.drafted) toast.add({ title: ASK_SENT });
   else {
-    const { name, wakesIdle } = useAgentActivity.getState();
-    toast.add(agentResultMessage(result, 'this dashboard', { name, wakesIdle }));
+    const { name, wakesIdle, syncedAt } = useAgentActivity.getState();
+    toast.add(agentResultMessage(result, 'this dashboard', { name, wakesIdle, syncedAt }));
   }
   return { sent: true };
 }

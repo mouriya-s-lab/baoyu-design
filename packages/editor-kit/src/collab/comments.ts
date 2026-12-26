@@ -11,6 +11,7 @@
 
 import { uiText } from './language.ts';
 import { unownedText } from '../agent.ts';
+import { syncedNote, syncedNotice } from '../synced.ts';
 import { agentTargetOf, applyAgentTarget, dropAgentTarget, useAgentTargets, type AppliedTarget } from './agent-target.ts';
 import { useCapability, type CommentAuthor, type CommentSendOptions, type CommentsCapability, type CommentThread, type JsonRecord, type Peer } from '@openartifactsai/runtime';
 import { create, type StoreApi, type UseBoundStore } from 'zustand';
@@ -75,6 +76,8 @@ export interface CommentsAdapter<A> {
   agentWakesIdle?(): boolean | undefined;
   /** true: no session owns this artifact yet, so the toast tells the person to hand it over in Ask Agent. */
   agentUnowned?(): boolean | undefined;
+  /** When the owner's computer last synced its copy (`AgentStatus.syncedAt`): the toast says what is sent goes with the next sync. */
+  agentSyncedAt?(): string | undefined;
   /** The viewer's name (the new comment's pin shows their initials; default `You`). */
   viewerName?(): string;
   /** People the editor knows besides those the host lists and the threads name (listed after the host's, before authors). */
@@ -324,15 +327,25 @@ export interface MessageOptions {
  */
 const noOwner = (unowned: boolean | undefined): boolean => !!unowned && !useAgentTargets.getState().offer?.now;
 
+/** What the Shell says of everything sent from this page now (`AgentWaiting.later`), or nothing. */
+const laterText = (): string | undefined => {
+  const { waiting } = useAgentTargets.getState();
+  return waiting?.later ? waiting.text : undefined;
+};
+
 /** Under a thread sent to the agent that has not taken it yet; one with no owner or not woken while idle says what to do. */
-export function queuedNote(agent: { name: string; wakesIdle?: boolean; unowned?: boolean }, labels?: MessageLabels): string {
+export function queuedNote(agent: { name: string; wakesIdle?: boolean; unowned?: boolean; syncedAt?: string }, labels?: MessageLabels): string {
+  const later = laterText() ?? (agent.syncedAt ? syncedNote(agent.syncedAt) : undefined);
+  if (later) return later;
   if (noOwner(agent.unowned)) return unownedText().note;
   const { uiFormat, uiText } = labels ?? plainLabels;
   return agent.wakesIdle === false ? uiFormat`${agent.name} gets this on its next turn: send it a message to start one` : uiText('Waiting for the agent');
 }
 
 /** The toast after a thread goes to the agent; one with no owner or not woken while idle tells the person what to do. */
-export function sentNotice(name: string, wakesIdle: boolean | undefined, labels?: MessageLabels, unowned?: boolean): { title: string; description?: string } {
+export function sentNotice(name: string, wakesIdle: boolean | undefined, labels?: MessageLabels, unowned?: boolean, syncedAt?: string): { title: string; description?: string } {
+  const later = laterText();
+  if (later || syncedAt) return syncedNotice(syncedAt, later);
   if (noOwner(unowned)) {
     const { title, description } = unownedText();
     return { title, description };
@@ -829,7 +842,7 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
       try {
         put(await writing('send', () => (parts?.userText || parts?.selectionSnapshot ? cap.sendToAgent(id, parts) : cap.sendToAgent(id))));
         // Just handed over: the agent's status may still name the session it left.
-        notify(to ? handedNotice(to, adapter.labels) : sentNotice(adapter.agentName?.() || uiText('the agent'), adapter.agentWakesIdle?.(), adapter.labels, adapter.agentUnowned?.()));
+        notify(to ? handedNotice(to, adapter.labels) : sentNotice(adapter.agentName?.() || uiText('the agent'), adapter.agentWakesIdle?.(), adapter.labels, adapter.agentUnowned?.(), adapter.agentSyncedAt?.()));
         return true;
       } catch (error) {
         failed(error);
@@ -862,7 +875,7 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
           sent++;
         }
       }
-      if (sent) notify(to ? handedNotice(to, adapter.labels) : sentNotice(adapter.agentName?.() || uiText('the agent'), adapter.agentWakesIdle?.(), adapter.labels, adapter.agentUnowned?.()));
+      if (sent) notify(to ? handedNotice(to, adapter.labels) : sentNotice(adapter.agentName?.() || uiText('the agent'), adapter.agentWakesIdle?.(), adapter.labels, adapter.agentUnowned?.(), adapter.agentSyncedAt?.()));
       const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
       if (failure) failed(failure.reason);
     },

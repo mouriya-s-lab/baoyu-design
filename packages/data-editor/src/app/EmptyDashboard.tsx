@@ -11,6 +11,7 @@ import { uiText } from '../i18n/locale.ts';
 import { useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Check, CircleAlert, FileUp, Hourglass, LoaderCircle, Sparkles, X } from 'lucide-react';
 import { DASHBOARD_FORMS, IMPORT_FILE_ACCEPT } from '@openartifactsai/data-core';
+import { syncedNote } from '@openartifactsai/editor-kit';
 import { Button, IconButton, cn } from '@openartifactsai/ui';
 import { FormPicture } from '../drafts/FormPictures.tsx';
 import { AGENT_WORKING_TEXT } from '../page/check.ts';
@@ -185,7 +186,7 @@ function BuildButton(): ReactElement {
 function BuildSentNote({ sent }: { sent: BuildSent }): ReactElement {
   const title = sent.status === 'delivered' ? sentToAgentText(sent.agent) : sent.status === 'staged' ? STAGED_TEXT : WAITING_FOR_AGENT_TEXT;
   const note =
-    sent.status === 'delivered' ? null : sent.status === 'staged' ? STAGED_NOTE : sent.wakesIdle ? WAITING_FOR_AGENT_NOTE : nextTurnNote(sent.agent);
+    sent.status === 'delivered' ? null : sent.status === 'staged' ? STAGED_NOTE : sent.syncedAt ? syncedNote(sent.syncedAt) : sent.wakesIdle ? WAITING_FOR_AGENT_NOTE : nextTurnNote(sent.agent);
   return (
     <div role="status" className="dash-build-sent flex w-full max-w-md flex-col items-center gap-2 text-center" data-status={sent.status}>
       <p className="flex items-center gap-2 text-[14px] font-medium text-chrome-fg">

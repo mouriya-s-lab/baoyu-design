@@ -11,6 +11,7 @@ import { LOCAL_SITE, OFFICIAL_SITE, type SiteProbe, type SiteSignInResult, type 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Dialog } from '../components/Dialog.tsx';
 import { Menu } from '../components/Menu.tsx';
+import { everyChoices } from '../copies.ts';
 import type { Translate } from '../i18n.ts';
 import { errorCode } from '../library/routes.ts';
 import { Icon, ICON, SiteIcon } from '../look.tsx';
@@ -713,6 +714,23 @@ function SharingSettings({ view, t, busy, change }: { view: SitesView; t: Transl
           onChange={(on) => change('sites.settings', { autoShare: on ? 'auto' : 'manual' })}
         />
       </SettingsRow>
+      {view.sync !== undefined && (
+        <SettingsRow label={t('sharingSync')} labelId="oa-set-sync" hint={t('sharingSyncHint')}>
+          <SettingsSwitch checked={view.sync === 'auto'} disabled={busy} aria-labelledby="oa-set-sync" data-testid="sync-copies" onChange={(on) => change('sites.settings', { sync: on ? 'auto' : 'manual' })} />
+        </SettingsRow>
+      )}
+      {view.sync !== undefined && (
+        <SettingsRow label={t('sharingEvery')} labelFor="oa-set-sync-every" hint={t('sharingEveryHint')}>
+          <SettingsSelect
+            id="oa-set-sync-every"
+            data-testid="sync-every"
+            value={String(view.syncEvery ?? 0)}
+            disabled={busy || view.sync !== 'auto'}
+            options={everyChoices(view.syncEvery ?? 0, t)}
+            onChange={(minutes) => change('sites.settings', { syncEvery: Number(minutes) })}
+          />
+        </SettingsRow>
+      )}
       <SettingsRow label={t('sharingWeb')} labelId="oa-set-sharing-web" hint={t('sharingWebHint')}>
         <SettingsSwitch checked={view.enabled} disabled={busy} aria-labelledby="oa-set-sharing-web" data-testid="sharing-enabled" onChange={(on) => change('sites.settings', { enabled: on })} />
       </SettingsRow>

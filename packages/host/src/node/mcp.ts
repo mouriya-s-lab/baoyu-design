@@ -30,7 +30,7 @@ import type { McpServices, McpTypeAction, McpTypeInfo, McpTypeService } from '..
 import { makeFolder } from './artifact-folders.ts';
 import { createArtifactFiles } from './files.ts';
 import { nodeWebhookFetch } from './webhook-fetch.ts';
-import type { HostRooms } from './rooms.ts';
+import { filesWritten, type HostRooms } from './rooms.ts';
 
 /** This checkout's `artifact-types` folder, resolved from this package (`packages/host/src/node/`). */
 export const DEFAULT_TYPES_DIR = fileURLToPath(new URL('../../../../artifact-types', import.meta.url));
@@ -199,7 +199,7 @@ async function resolveAll(hostname: string): Promise<string[]> {
 
 /** The remote MCP services over the rooms. */
 export async function nodeMcpServices(input: {
-  rooms: Pick<HostRooms, 'rootOf' | 'folders' | 'action' | 'refresh'> & { frames?: HostRooms['frames']; siteTypes?: HostRooms['siteTypes'] };
+  rooms: Pick<HostRooms, 'rootOf' | 'folders' | 'action' | 'refresh'> & { frames?: HostRooms['frames']; changes?: HostRooms['changes']; exclusive?: HostRooms['exclusive']; siteTypes?: HostRooms['siteTypes'] };
   events: HostEvents;
   /** Page artifacts' capabilities (`nodeLinkServices(…).pages`), on a site that runs pages. */
   pages?: McpServices['pages'];
@@ -224,7 +224,7 @@ export async function nodeMcpServices(input: {
     ...(input.pages ? { pages: input.pages } : {}),
     ...(input.siteTypes ? { siteTypes: input.siteTypes } : {}),
     ...(rooms.siteTypes ? { publishedType: (type: string) => ((row) => (row ? { name: row.name, description: row.description } : null))(rooms.siteTypes!.row(type)) } : {}),
-    files: createArtifactFiles((id) => rooms.rootOf(id), { afterWrite: (id, paths) => rooms.frames?.noteChanges(id, paths), folders: rooms.folders }),
+    files: createArtifactFiles((id) => rooms.rootOf(id), { afterWrite: filesWritten(rooms), folders: rooms.folders, ...(rooms.exclusive ? { exclusive: rooms.exclusive } : {}) }),
     action: (id, name, args) => rooms.action(id, name, args),
     contentTitle: input.contentTitle,
     refreshAccess: (id) => rooms.refresh(id),

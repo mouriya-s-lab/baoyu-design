@@ -105,6 +105,22 @@ describe('library page: daemon API', () => {
     }
   });
 
+  it('reads, syncs and changes the copy of a published artifact over its own routes', async () => {
+    const { fetcher, calls } = fakeFetch({ 'artifacts.sync': { id: 'art_1', status: { id: 'art_1' } }, 'artifacts.sync.mode': { id: 'art_1' } });
+    const { copies } = daemonApi(fetcher);
+    await copies!.status('art_1');
+    await copies!.sync('art_1');
+    await copies!.mode('art_1', 'live');
+    assert.deepEqual(
+      calls.map((c) => [c.url, c.init?.method, c.init?.body]),
+      [
+        ['/api/open-artifacts.artifacts.sync?id=art_1', undefined, undefined],
+        ['/api/open-artifacts.artifacts.sync', 'POST', '{"id":"art_1"}'],
+        ['/api/open-artifacts.artifacts.sync.mode', 'POST', '{"id":"art_1","mode":"live"}'],
+      ],
+    );
+  });
+
   it('opens without the daemon showing it a second time, and says the daemon’s failure', async () => {
     const { fetcher, calls } = fakeFetch({ 'artifacts.open': { view_url: 'http://127.0.0.1:4800/a/art_1' } });
     await assert.rejects(daemonApi(fetcher).open('art_1'), /no artifact/);

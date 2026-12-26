@@ -24,8 +24,16 @@ export interface SqlDriver {
   all<T = Record<string, SqlValue>>(sql: string, params?: SqlValue[]): Promise<T[]>;
   get<T = Record<string, SqlValue>>(sql: string, params?: SqlValue[]): Promise<T | undefined>;
   run(sql: string, params?: SqlValue[]): Promise<{ changes: number }>;
-  /** Every statement in one transaction. */
-  batch(statements: Array<{ sql: string; params?: SqlValue[] }>): Promise<void>;
+  /** Every statement in one transaction; what each did, in order. */
+  batch(statements: Array<{ sql: string; params?: SqlValue[] }>): Promise<SqlResult[]>;
+}
+
+/** What one statement of a {@link SqlDriver.batch} did. */
+export interface SqlResult {
+  /** Rows inserted, updated or deleted. */
+  changes: number;
+  /** What its `RETURNING` gave. */
+  rows: Array<Record<string, SqlValue>>;
 }
 
 /** One statement of a {@link SqlDriver.batch}. */
@@ -271,6 +279,8 @@ export interface ArtifactRow {
   titleSource?: string;
   /** A rename between its content write and catalog commit (or interrupted there). */
   titlePending?: { title: string; until: string };
+  /** Its change number ({@link LinkManifest.change} of the protocol): a new, larger one after each change of its files or title. */
+  change?: number;
   ownerUser: string;
   workspaceId: string | null;
   generalAccess: GeneralAccess;

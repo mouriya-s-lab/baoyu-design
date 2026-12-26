@@ -15,7 +15,7 @@
 import type { AgentTarget, AgentTargetOffer, AgentTargetResult, AgentWaiting, EmbedRect, PageToShell, SessionModelsResult, ShellToPage } from '@openartifactsai/protocol';
 import { create } from 'zustand';
 import { api, ApiError, errorText } from '../lib/api.ts';
-import { cloudGoOn, roleOf } from '../lib/cloud.ts';
+import { cloudGoOn, cloudSyncedLine, mayComment, roleOf, syncsLater } from '../lib/cloud.ts';
 import { t } from '../lib/i18n.ts';
 import { openOnComputer, openOwnerSession, owned } from './actions.ts';
 import { agentNameIn, keepLastModel, lastModels, modelPick, openableOwnerMode, type AssignableSession, type HandOverChoices, type ModelPick, type Owner } from './model.ts';
@@ -77,12 +77,22 @@ export function targetOffer(state: Pick<ShellState, 'boot' | 'artifact' | 'host'
   };
 }
 
-/** What the artifact's comments wait for now, and how its owner goes on; `null` while a session takes them up by itself. */
+/**
+ * What the artifact's comments wait for now, and how its owner goes on; `null` while a session takes them up by itself.
+ * On a site whose owner's computer syncs from time to time, everyone who may comment hears when it last did (`later`).
+ */
 export function waitingOf(state: Pick<ShellState, 'boot' | 'artifact' | 'host'>): AgentWaiting | null {
   const { boot, artifact, host } = state;
-  if (!boot || boot.typeServer || snapshotOf(boot) || roleOf(boot) !== 'owner') return null;
+  if (!boot || boot.typeServer || snapshotOf(boot)) return null;
+  const mine = roleOf(boot) === 'owner';
+  const there = boot.cloud ? (artifact?.agent ?? boot.cloud.agent) : undefined;
+  if (syncsLater(there) && mayComment(roleOf(boot))) {
+    const said = cloudSyncedLine(there.syncedAt, mine, boot.userName);
+    return { text: t(said.key, said.vars), later: true };
+  }
+  if (!mine) return null;
   if (boot.cloud) {
-    const agent = artifact?.agent ?? boot.cloud.agent;
+    const agent = there;
     const ways = cloudGoOn(agent, true);
     if (!agent || !ways) return null;
     return {

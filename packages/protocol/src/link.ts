@@ -112,13 +112,30 @@
  *   of the apps: the event names no address and no session.
  * - It carries nothing else of the session (no title, no model, no id): those stay on the owner's computer.
  * - A host that was told nothing of an artifact (an older daemon) takes a connected computer to be one that is woken.
+ *
+ * Syncing from time to time (additive; `hello.features.sync`, route {@link LINK_ROUTES.changes}):
+ *
+ * - A computer that keeps its own copy of an artifact (`replica.ts`) holds no stream open. It asks `link.changes` what
+ *   is new since the cursor it was given last, for all of the person's artifacts at once. The host answers from its
+ *   catalog alone: no artifact's room or object is started by it.
+ * - Every artifact has a change number, taken from one counter of the site that only grows. It gets a new one whenever
+ *   something `link.manifest` would show differently may have changed (contents, comments, uploads, the title), whoever
+ *   changed it, and when it is put in the trash, restored or deleted. The number is given after the write, so a manifest
+ *   read once a number is known has at least what that number stands for. {@link LinkManifest.change} is read before the
+ *   files are, for the same reason.
+ * - A computer is its Link token (`agent_tokens.id`, kept across refreshes). Which events each computer has had is kept
+ *   per computer. A `wake`, `data-refresh` or `agent-session` is for one computer to act on: the first that acknowledges
+ *   it takes it for all. `files` and `artifact` events are news for each. An event of an artifact a computer does not have
+ *   is passed over with {@link LinkAckRequest.skip}: not sent to it again, still there for the others.
+ * - A `link.files` POST with `atomic` writes everything or nothing. {@link LinkWrite.by} says who made each change: a
+ *   person's is announced as theirs, to every computer but the one that sent it.
  */
 
 import { archiveIncludes } from './archive-paths.ts';
 import { ARTIFACT_ID } from './refs.ts';
 import type { SiteAccountCaps } from './sites.ts';
 import type { FolderGeneralAccess } from './folders.ts';
-import type { ArtifactRole, ShareRole } from './type-server.ts';
+import type { ArtifactRole, ShareRole, TypeApiPresence } from './type-server.ts';
 import type { ArtifactRequest, RequestState, WakeRequestItem, WakeThread } from './wake.ts';
 
 /** What every Link route's path starts with. */
@@ -198,6 +215,11 @@ export const LINK_ROUTES = {
   call: 'call',
   /** `POST` {@link LinkUnpublishRequest} → `{}`. */
   unpublish: 'unpublish',
+  /**
+   * `GET ?since=<cursor>&after=<event id>` → {@link LinkChanges}: which of the person's artifacts changed since, and the
+   * events this computer has not had. Only on a host whose `hello` says `features.sync`.
+   */
+  changes: 'changes',
   /**
    * `POST` a type package (`<id>-<version>.zip`, `application/zip`) with query `visibility` (`private`, `site` or
    * `link`; a new type defaults to `private`, a new version keeps the type's) → {@link LinkTypeImportResult}. Only on
@@ -522,8 +544,9 @@ export interface LinkHello {
    * `live.folders` (`SyncCaps.folders`, in its discovery document or {@link capabilities}).
    * `eventSocket: 1`: {@link LINK_ROUTES.events} also takes a WebSocket handshake (see the module comment).
    * `agents: 1`: {@link LINK_ROUTES.agents} (whether the session of an artifact can be woken).
+   * `sync: 1`: {@link LINK_ROUTES.changes}, `atomic` writes with `by`, change numbers and events per computer.
    */
-  features?: { pages?: 1; types?: 1; requests?: 1; agents?: 1; share?: 1; folders?: 1; eventSocket?: 1 };
+  features?: { pages?: 1; types?: 1; requests?: 1; agents?: 1; share?: 1; folders?: 1; eventSocket?: 1; sync?: 1 };
   /** With `features.types`: who may publish a type ({@link TypesPublishPolicy}). */
   typesPublish?: TypesPublishPolicy;
   /**
@@ -585,6 +608,34 @@ export interface LinkManifest {
   id: string;
   title: string;
   files: Record<string, LinkFile>;
+  /** With `features.sync`: the artifact's change number, read before its files. */
+  change?: number;
+}
+
+/** An artifact of the person's that changed ({@link LinkChanges}). */
+export interface LinkChange {
+  id: string;
+  /** Its change number now. */
+  change: number;
+  title: string;
+  /** In the trash, deleted, or no longer the person's own. */
+  removed?: true;
+}
+
+/** `GET link.changes`. */
+export interface LinkChanges {
+  /** What to send as `since` next time. Opaque. */
+  cursor: string;
+  /** The artifacts changed after `since`, each once, by change number. Empty without `since`: only the cursor is given. */
+  artifacts: LinkChange[];
+  /** There are more: ask again with `cursor`. */
+  more?: true;
+  /** `since` is not this site's (it was restored from a backup): take every artifact as possibly changed. */
+  reset?: true;
+  /** The events above `after` this computer has neither acknowledged nor skipped, oldest first. */
+  events: LinkEvent[];
+  /** There are more events: acknowledge these and ask again. */
+  moreEvents?: true;
 }
 
 /** A rename on the site, where the published artifact is edited. */
@@ -607,6 +658,8 @@ export interface LinkWrite {
   content: string | null;
   /** The etag the file must still have (`null`: it must not exist); omitted, the write goes through whatever is there. */
   if_match?: string | null;
+  /** Who made the change on the computer it comes from; `agent` when left out. Only with `features.sync`. */
+  by?: 'person' | 'agent';
 }
 
 /** What became of one {@link LinkWrite}: written (or deleted, `etag: null`), or refused because the file changed. */
@@ -616,6 +669,11 @@ export type LinkWriteResult = { path: string; etag: string | null } | { path: st
 export interface LinkFilesRequest {
   id: string;
   writes: LinkWrite[];
+  /**
+   * Only with `features.sync`: when any `if_match` does not hold, nothing is written. The results then name the
+   * conflicts; the writes that would have gone through have the etag the file still has, and `refused` is set.
+   */
+  atomic?: true;
 }
 
 /** `POST link.files` answer, in the order of the writes. */
@@ -623,6 +681,14 @@ export interface LinkFilesResult {
   results: LinkWriteResult[];
   /** The artifact's title, when the writes changed it. */
   title?: string;
+  /** An {@link LinkFilesRequest.atomic} request wrote nothing. */
+  refused?: true;
+  /**
+   * With `features.sync`: the change number these writes gave the artifact (`to`), and the one it had just before
+   * (`from`), left out when something else changed it meanwhile. A computer that had synced through `from` has synced
+   * through `to`.
+   */
+  change?: { from?: number; to: number };
 }
 
 /** `POST link.call`: run an artifact action on the host (Docs and Sheet actions, comments, the db, view context). */
@@ -723,6 +789,11 @@ export interface LinkAckRequest {
    * no more of them once they are acknowledged, and stops saying that they wait.
    */
   follows?: boolean;
+  /**
+   * Only with `features.sync`: events of artifacts this computer does not have. They are not sent to it again and stay
+   * for the person's other computers. `ids` may be empty then.
+   */
+  skip?: string[];
 }
 
 /** Where one request or comment thread of a `wake` event stands on the owner's computer. */
@@ -757,6 +828,12 @@ export interface LinkAgentState {
    * one line of at most {@link LINK_AGENT_NAME_MAX} characters.
    */
   newIn?: string;
+  /**
+   * Only with `features.sync`: the computer keeps its own copy and has just synced it. The host keeps the time, and its
+   * pages say when the computer last synced instead of that it is away ({@link TypeApiPresence.syncedAt}); what is sent
+   * is handed over at the next sync. Said after every sync; a report without it ends it.
+   */
+  copy?: true;
 }
 
 /** `POST link.agents`. */

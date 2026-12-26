@@ -20,6 +20,8 @@ export interface BarSlots {
    * rows); or plain text (a type server's own Shell, a snapshot with nothing to put in a menu).
    */
   title: 'menu' | 'snapshot-menu' | 'text';
+  /** How this computer's copy of a published artifact stands (drawn once there is one). */
+  copy: boolean;
   /** "Agent is working…", the page's save state, the AI mark. */
   working: boolean;
   saveState: boolean;
@@ -68,6 +70,7 @@ export function barSlots(boot: Pick<ShellBoot, 'type' | 'typeServer' | 'cloud' |
       brand: snapshot.brand ? 'snapshot' : null,
       home: false,
       title: snapshot.updatedAt || context.snapshotRows ? 'snapshot-menu' : 'text',
+      copy: false,
       working: false,
       saveState: false,
       aiBadge: false,
@@ -91,6 +94,7 @@ export function barSlots(boot: Pick<ShellBoot, 'type' | 'typeServer' | 'cloud' |
     brand: boot.cloud?.site?.brand ? 'site' : null,
     home,
     title: standalone && !short ? 'text' : 'menu',
+    copy: !standalone && !boot.cloud,
     working: true,
     saveState: true,
     aiBadge: true,

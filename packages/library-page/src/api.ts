@@ -4,7 +4,7 @@
  * ({@link ChangelogReader}) and a way to the daemon's settings routes ({@link SettingsApi}). How a session is opened or started and how a thumbnail is taken are the store's
  * `PageHost` (store.ts).
  */
-import type { FolderFollow, FolderSource, UiLanguage } from '@openartifactsai/protocol';
+import type { FolderFollow, FolderSource, ReplicaMode, ReplicaStatus, ReplicaSyncResult, UiLanguage } from '@openartifactsai/protocol';
 import type { ChangelogAnswer } from './library/changelog.ts';
 import type { FolderRoute } from './library/folder-routes.ts';
 import type { ArtifactList, DeleteAnswer, FolderList, ImportedArtifact, OpenAnswer, PageArtifact, PageFolder } from './library/routes.ts';
@@ -55,6 +55,21 @@ export interface PageApi {
    * route, `level: 'you'`). Without it the page offers neither on a design system's menu.
    */
   designDefault?(id: string, on: boolean): Promise<void>;
+  /** The published artifacts this computer keeps a copy of ({@link CopyApi}). Without it the page shows nothing of them. */
+  copies?: CopyApi;
+}
+
+/**
+ * The copies of published artifacts on this computer, as functions (the daemon's `artifacts.sync` routes). A failure
+ * throws an error with the daemon's code (`RouteError`: `conflict`, `unsupported`, `unreachable`, …).
+ */
+export interface CopyApi {
+  /** Where an artifact's copy stands; asks its site nothing. */
+  status(id: string): Promise<ReplicaStatus>;
+  /** Syncs it now. */
+  sync(id: string): Promise<ReplicaSyncResult>;
+  /** Works on it here (`local`), or on its site (`live`), from now on. */
+  mode(id: string, mode: ReplicaMode): Promise<ReplicaStatus>;
 }
 
 /**

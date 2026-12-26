@@ -60,6 +60,8 @@ before(async () => {
   const shellDir = tempDir('open-artifacts-shell-');
   // The browser: recorded, never really opened.
   daemon = await startDaemon({ port: 0, quiet: true, shellDir, homeDir: `${shellDir}/no-home`, browse: (url) => (browsed.push(url), true) });
+  // These are about artifacts edited on their site; `replica-*.test.ts` is about local copies.
+  daemon.link.newMode = 'live';
   state = (await readDaemon())!;
 });
 

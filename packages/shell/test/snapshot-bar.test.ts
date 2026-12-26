@@ -61,9 +61,9 @@ function differs(slots: BarSlots, from: BarSlots): Partial<BarSlots> {
 describe('what the bar shows, by role and host', () => {
   const owner = barSlots(base, local);
 
-  it('the local owner: the title menu, the save state, peers, History, Share, comments, Ask and Close', () => {
+  it('the local owner: the title menu, its copy, the save state, peers, History, Share, comments, Ask and Close', () => {
     assert.deepEqual(owner, {
-      brand: null, home: false, title: 'menu', working: true, saveState: true, aiBadge: true, readOnlyMark: false,
+      brand: null, home: false, title: 'menu', copy: true, working: true, saveState: true, aiBadge: true, readOnlyMark: false,
       peers: true, history: true, share: true, comments: 'write', ask: true, account: false, close: true,
       snapshot: false, usageNotice: true, short: false,
     });
@@ -80,20 +80,20 @@ describe('what the bar shows, by role and host', () => {
   });
 
   it('a type server’s own Shell: the title as text, no Ask, no Close; a viewer only reads the comments', () => {
-    assert.deepEqual(differs(barSlots({ ...base, typeServer: { role: 'owner' } }, local), owner), { title: 'text', ask: false, close: false });
-    assert.deepEqual(differs(barSlots({ ...base, typeServer: { role: 'viewer' } }, local), owner), { title: 'text', ask: false, close: false, comments: 'read' });
+    assert.deepEqual(differs(barSlots({ ...base, typeServer: { role: 'owner' } }, local), owner), { title: 'text', copy: false, ask: false, close: false });
+    assert.deepEqual(differs(barSlots({ ...base, typeServer: { role: 'viewer' } }, local), owner), { title: 'text', copy: false, ask: false, close: false, comments: 'read' });
     assert.equal(barSlots({ ...base, type: 'docs', typeServer: { role: 'owner' } }, local).title, 'menu', 'docs keeps its menu');
   });
 
   it('a cloud site: the account, its brand, and Ask by role and the owner’s settings', () => {
     const site = { site: { brand: { name: 'Acme' } } };
-    assert.deepEqual(differs(barSlots({ ...base, cloud: cloud('owner', site) }, local), owner), { account: true, brand: 'site' });
-    assert.deepEqual(differs(barSlots({ ...base, cloud: cloud('editor') }, local), owner), { account: true });
+    assert.deepEqual(differs(barSlots({ ...base, cloud: cloud('owner', site) }, local), owner), { copy: false, account: true, brand: 'site' });
+    assert.deepEqual(differs(barSlots({ ...base, cloud: cloud('editor') }, local), owner), { copy: false, account: true });
     const settings = { generalAccess: 'restricted', linkRole: 'viewer', editorsCanAskAgent: false } as unknown as NonNullable<ShellCloud['settings']>;
     assert.equal(barSlots({ ...base, cloud: cloud('editor', { settings }) }, local).ask, false);
     assert.equal(barSlots({ ...base, cloud: cloud('editor') }, { hostToolbar: false, settings }).ask, false, 'the share view’s settings win');
-    assert.deepEqual(differs(barSlots({ ...base, cloud: cloud('commenter') }, local), owner), { account: true, ask: false });
-    assert.deepEqual(differs(barSlots({ ...base, cloud: cloud('viewer') }, local), owner), { account: true, ask: false, comments: 'read' });
+    assert.deepEqual(differs(barSlots({ ...base, cloud: cloud('commenter') }, local), owner), { copy: false, account: true, ask: false });
+    assert.deepEqual(differs(barSlots({ ...base, cloud: cloud('viewer') }, local), owner), { copy: false, account: true, ask: false, comments: 'read' });
   });
 
   it('a guest has no library to close to but can still close in an app', () => {
@@ -104,7 +104,7 @@ describe('what the bar shows, by role and host', () => {
   });
 
   it('a portal framing a site’s artifact: no Close, as there is nothing behind it', () => {
-    assert.deepEqual(differs(barSlots({ ...base, cloud: cloud('owner') }, { ...local, portal: true }), owner), { account: true, close: false });
+    assert.deepEqual(differs(barSlots({ ...base, cloud: cloud('owner') }, { ...local, portal: true }), owner), { copy: false, account: true, close: false });
   });
 
   it('docs: the shorter bar', () => {
@@ -114,7 +114,7 @@ describe('what the bar shows, by role and host', () => {
   it('a snapshot view: the title (a menu when it has something to list), the read-only mark and the main action; nothing a snapshot cannot do', () => {
     const snapshot = barSlots({ ...base, typeServer: { role: 'viewer' }, snapshot: {} }, local);
     assert.deepEqual(snapshot, {
-      brand: null, home: false, title: 'text', working: false, saveState: false, aiBadge: false, readOnlyMark: true,
+      brand: null, home: false, title: 'text', copy: false, working: false, saveState: false, aiBadge: false, readOnlyMark: true,
       peers: false, history: false, share: false, comments: null, ask: false, account: false, close: false,
       snapshot: true, usageNotice: false, short: false,
     });

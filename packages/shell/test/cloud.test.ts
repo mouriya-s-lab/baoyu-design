@@ -8,6 +8,7 @@ import {
   cloudAgentBadge,
   cloudAskLine,
   cloudGoOn, cloudSentLine,
+  syncsLater,
   homeBootOf,
   isCloud,
   latestDetailReader,
@@ -247,6 +248,19 @@ describe("the Ask pane on a cloud host", () => {
     assert.equal(words(cloudSentLine('inbox', { state: 'online', name: 'MacBook' })), 'Sent. MacBook will get it when its computer is back online.');
     assert.equal(words(cloudSentLine('inbox', { state: 'mcp', name: 'Claude' })), 'Sent. Claude will see it the next time it works on the artifact.');
     assert.equal(words(cloudSentLine('inbox', { state: 'none', name: 'Agent' })), 'Sent. It waits until an agent is connected.');
+  });
+
+  it("says when the owner's computer last synced, where it keeps its own copy, and what is sent goes with the next sync", () => {
+    const hours = (n: number): string => new Date(Date.now() - n * 3600_000).toISOString();
+    const away = { state: 'offline', name: 'MacBook', syncedAt: hours(2) } as const;
+    assert.equal(words(cloudAskLine(away, true)), 'Synced with your computer 2 hours ago. What you send is delivered at the next sync.');
+    assert.equal(words(cloudAskLine(away, false, 'Mei')), 'Synced with Mei’s computer 2 hours ago. What you send is delivered at the next sync.');
+    assert.equal(words(cloudAskLine(away, false, '  ')), 'Synced with the owner’s computer 2 hours ago. What you send is delivered at the next sync.');
+    assert.equal(words(cloudSentLine('inbox', away)), 'Sent. It is delivered at the next sync. The last one was 2 hours ago.');
+    // One that is connected gets it now, whatever it says of a sync.
+    assert.equal(syncsLater({ ...away, state: 'online' }), false);
+    assert.equal(words(cloudAskLine({ ...away, state: 'online' }, false, 'Mei')), 'MacBook is connected: it gets this now.');
+    assert.equal(syncsLater({ state: 'offline', name: 'MacBook' }), false);
   });
 
   // 2026-12-25: a connected computer whose session had been closed was shown as an agent that has the request now.

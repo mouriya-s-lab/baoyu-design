@@ -6,6 +6,7 @@ import { WorkspaceDirectory } from '@openartifactsai/protocol/workspace-files';
 import type { LinkHub } from './link.ts';
 import { files, readJson, writeJson } from './paths.ts';
 import { newerReleaseError, releaseView } from './release-guard.ts';
+import { isEditedOnSite } from './replica/mode.ts';
 import { ACTION_CALL_MS, type TypeServers } from './servers.ts';
 import { userEditsAfter, type ArtifactStore } from './store.ts';
 import { typeMismatch } from './type-packages.ts';
@@ -28,7 +29,7 @@ export function contentTitle(directory: WorkspaceDirectory, titleFrom: string | 
 
 /** A repeated observation, including a body-only edit of index.html, must not undo a manual name. */
 export function fromContent(record: ArtifactRecord, title: string | undefined): Partial<ArtifactRecord> {
-  if (record.remote || !title || title === record.manualTitleSource) return {};
+  if (isEditedOnSite(record) || !title || title === record.manualTitleSource) return {};
   if (title === record.title && record.manualTitleSource === undefined) return {};
   return { title, manualTitleSource: undefined };
 }
@@ -56,7 +57,7 @@ export class ArtifactTitles {
 
   /** A type can report an earlier write after a later one. Only follow the name still on disk. */
   reported(record: ArtifactRecord, title: string, author: string): Partial<ArtifactRecord> {
-    if (!title || record.remote) return {};
+    if (!title || isEditedOnSite(record)) return {};
     const type = this.services.typeOf(record);
     if (!type?.titleFrom) return fromContent(record, title);
     const source = contentTitle(new WorkspaceDirectory(this.services.store.authorizedRoot(record)), type.titleFrom);
@@ -83,7 +84,7 @@ export class ArtifactTitles {
   private async save(record: ArtifactRecord, title: string): Promise<void> {
     const { store, typeOf, servers, link } = this.services;
     const { id } = record;
-    if (record.remote) return link.rename(record, title);
+    if (isEditedOnSite(record)) return link.rename(record, title);
     const type = typeOf(record);
     if (!type && BUILTIN_TYPE_IDS.includes(record.type)) {
       throw new OpenArtifactsError('type_missing', `The type ${record.type} is not installed.`);
@@ -118,7 +119,7 @@ export class ArtifactTitles {
       throw error;
     }
     const current = store.require(id);
-    if (saved?.title !== title || current.remote || current.root !== record.root ||
+    if (saved?.title !== title || isEditedOnSite(current) || current.root !== record.root ||
         (current.title !== record.title && current.title !== title) ||
         contentTitle(new WorkspaceDirectory(store.authorizedRoot(current)), type.titleFrom) !== title) {
       rmSync(pending, { force: true });
@@ -141,7 +142,7 @@ export class ArtifactTitles {
       try {
         const record = store.get(name.slice(0, -'.json.rename'.length));
         const intent = readJson<RenameIntent | null>(path, null);
-        if (record && !record.remote && intent && record.title === intent.previous && typeof intent.title === 'string') {
+        if (record && !isEditedOnSite(record) && intent && record.title === intent.previous && typeof intent.title === 'string') {
           const type = typeOf(record);
           if (type?.scope === 'builtin' && type.titleFrom && titleSource(new WorkspaceDirectory(store.authorizedRoot(record)), type.titleFrom) === intent.title) {
             store.update(record.id, { title: intent.title });

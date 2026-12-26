@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { SqlDriver, SqlStatement, SqlValue } from '@openartifactsai/host';
+import type { SqlDriver, SqlResult, SqlStatement, SqlValue } from '@openartifactsai/host';
 import { d1Driver, type D1Database } from '../src/d1.ts';
 import { fakeD1 } from './d1-fake.ts';
 
@@ -74,7 +74,7 @@ export function openSqlite(path: string): SqliteDriver {
     async run(sql: string, params?: SqlValue[]): Promise<{ changes: number }> {
       return (await ready).run(sql, params);
     },
-    async batch(statements: SqlStatement[]): Promise<void> {
+    async batch(statements: SqlStatement[]): Promise<SqlResult[]> {
       return (await ready).batch(statements);
     },
     close() {

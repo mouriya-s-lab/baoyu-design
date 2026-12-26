@@ -164,6 +164,7 @@ export const pageComments = createComments<CommentAnchor>({
   agentName: () => useCommentCards.getState().agent.name,
   agentWakesIdle: () => useCommentCards.getState().agent.wakesIdle,
   agentUnowned: () => useCommentCards.getState().agent.unowned,
+  agentSyncedAt: () => useCommentCards.getState().agent.syncedAt,
   noun: 'sheet',
   opensCreated: (sent) => sent,
   // The whole artifact: the page draws nothing for it; it is written and read in the "All comments" panel.
@@ -523,6 +524,7 @@ const badgeOf = (status: AgentStatus | null): AgentBadge => ({
   name: status?.name || 'Agent',
   ...(status?.wakesIdle === undefined ? {} : { wakesIdle: status.wakesIdle }),
   ...(status?.unowned ? { unowned: true } : {}),
+  ...(status?.syncedAt ? { syncedAt: status.syncedAt } : {}),
 });
 
 /** Starts the page's comments: threads, cards, comment mode and the Shell's Comments button. */

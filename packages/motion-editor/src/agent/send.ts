@@ -53,7 +53,7 @@ export async function sendAgentRequest(request: VideoAgentRequest, options: Send
     result = sendFailure(error);
   }
   if (result.status === 'failed') return copyInstead(request, options, result.reason);
-  const { name, wakesIdle } = useWorking.getState();
-  toast.add(agentResultMessage(result, REQUEST_SUBJECT, { name, wakesIdle }));
+  const { name, wakesIdle, syncedAt } = useWorking.getState();
+  toast.add(agentResultMessage(result, REQUEST_SUBJECT, { name, wakesIdle, syncedAt }));
   return 'sent';
 }

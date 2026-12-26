@@ -287,7 +287,7 @@ export function mkdirSync(path: PathLike, options?: number | string | { recursiv
       if (existing) throw fsError('EEXIST', 'mkdir', at.given);
       parentOf(at, 'mkdir');
       at.backend.mkdir(at.rel, mode, clock.now());
-      changed(at.abs, 'rename');
+      changed(at.abs, 'rename', { empty: true });
     });
     return undefined;
   }
@@ -307,7 +307,7 @@ export function mkdirSync(path: PathLike, options?: number | string | { recursiv
       if (node) continue;
       at.backend.mkdir(rel, mode, clock.now());
       const abs = at.abs.slice(0, at.abs.length - at.rel.length) + rel;
-      changed(abs, 'rename');
+      changed(abs, 'rename', { empty: true });
       first ??= abs;
     }
     return first;
@@ -366,7 +366,7 @@ export function rmdirSync(path: PathLike, options?: { recursive?: boolean }): vo
     if (!at.backend.isEmpty(at.rel, node)) throw fsError('ENOTEMPTY', 'rmdir', at.given);
     notMountPoint(at, 'rmdir');
     at.backend.remove(at.rel, node);
-    changed(at.abs, 'rename');
+    changed(at.abs, 'rename', { empty: true });
   });
 }
 

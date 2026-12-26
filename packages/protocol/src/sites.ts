@@ -22,6 +22,7 @@
 
 import { isLoopbackHostName } from './network.ts';
 import type { OpenArtifactsSettings } from './settings.ts';
+import { SYNC_EVERY_MAX, SYNC_EVERY_MIN } from './replica.ts';
 import { DEFAULT_SHARE_ENDPOINT } from './share.ts';
 import type { WebShareEnded, WebShareFacts, WebShareStatusView, WebShareVisibility } from './share.ts';
 import type { GeneralAccess, ShareRequest, ShareRole, ShareView } from './type-server.ts';
@@ -469,6 +470,13 @@ export interface SharingSettings {
    * shared to the default site by itself, when that site shares `live`. Was `cloud.publish`.
    */
   autoShare?: 'manual' | 'auto';
+  /**
+   * When the local copy of a published artifact syncs with its site (`replica.ts`). `auto` (the default): when it is
+   * opened, after the agent's turn, when its pages close and after two quiet minutes. `manual`: only when asked.
+   */
+  sync?: 'auto' | 'manual';
+  /** With `sync: "auto"`: also ask each site for changes every so many minutes. 0 (the default): never. */
+  syncEvery?: number;
   /** The sites, by name. {@link OFFICIAL_SITE} is there without being listed. */
   sites?: Record<string, SiteSettings>;
 }
@@ -501,6 +509,9 @@ export interface ResolvedSharing {
   /** As set; `null` when unset (the daemon then picks: the official site while it is on, else the only added site). */
   defaultSite: string | null;
   autoShare: 'manual' | 'auto';
+  sync: 'auto' | 'manual';
+  /** Minutes, 0 for never. */
+  syncEvery: number;
   /** By name; {@link OFFICIAL_SITE} always there. */
   sites: Record<string, SiteSettings>;
 }
@@ -542,6 +553,8 @@ export function sharingOf(settings: Pick<OpenArtifactsSettings, 'share' | 'cloud
     // An empty `defaultSite` is the person's "none chosen": it stays unset, and the older keys are not read for it.
     defaultSite: typeof sharing.defaultSite === 'string' ? sharing.defaultSite || null : legacyDefault,
     autoShare: autoShare === 'auto' ? 'auto' : 'manual',
+    sync: sharing.sync === 'manual' ? 'manual' : 'auto',
+    syncEvery: typeof sharing.syncEvery === 'number' && sharing.syncEvery > 0 ? Math.min(SYNC_EVERY_MAX, Math.max(SYNC_EVERY_MIN, Math.round(sharing.syncEvery))) : 0,
     sites,
   };
 }
@@ -649,6 +662,12 @@ export interface SitesView {
   /** The default site's id, or `null` when there is none to use. */
   defaultSite: string | null;
   autoShare: 'manual' | 'auto';
+  /**
+   * `sharing.sync` and `sharing.syncEvery`: whether local copies of published artifacts sync by themselves, and how many
+   * minutes apart sites are also checked in the background (0: not). Left out by a daemon without local copies.
+   */
+  sync?: 'auto' | 'manual';
+  syncEvery?: number;
   /** Why a preset site could not be set up, when one could not. */
   presetProblem?: string;
 }
@@ -704,6 +723,10 @@ export interface SiteSettingsRequest {
   agentMayPublish?: boolean;
   /** Without `site`. */
   autoShare?: 'manual' | 'auto';
+  /** Without `site`: `sharing.sync`. */
+  sync?: 'auto' | 'manual';
+  /** Without `site`: `sharing.syncEvery`, 0 or 5 to 1440 minutes. */
+  syncEvery?: number;
 }
 
 /**
@@ -816,7 +839,7 @@ export interface ShareLiveDetail {
   view_url: string;
   syncedAt: string | null;
   lastSyncAt: string | null;
-  /** The files that wait to go up. */
+  /** The files that wait to go up; for a local copy (`replica.ts`) only how many: that many empty names. */
   pending: string[];
   lastError: string | null;
   code: string | null;

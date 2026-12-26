@@ -587,7 +587,9 @@ Not measured on a bill. From Cloudflare's pricing pages as read on 2026-11-22 (U
   length. Each query is a round trip to the database; most requests make theirs together, so opening an artifact
   waits for 3 round trips (when its access was not looked up in the last 2 seconds: 5, or 6 for a person who reached
   it through a share link; in a folder, 6 for anyone but its owner). Counted for a person signed in with a session
-  cookie, on a built-in type.
+  cookie, on a built-in type. A computer that syncs from time to time makes 3 queries for a sync that finds nothing
+  new, and wakes neither the hub nor an artifact's object. Comments, uploads, docs and sheets are recorded for such
+  computers with one small write each, at most one every 5 seconds for an artifact while people work on it.
 
 ## Open pages and access changes
 

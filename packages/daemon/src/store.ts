@@ -104,6 +104,9 @@ export interface CreateRecord {
   template?: ArtifactRecord['template'];
   /** A page made with a template the person did not write ({@link ArtifactRecord.restricted}). */
   restricted?: ArtifactRecord['restricted'];
+  /** For one taken from a site it is published to: the id it has there (not one that is here), and its link to it. */
+  id?: string;
+  remote?: ArtifactRecord['remote'];
 }
 
 /** The records of every artifact. Emits `changed` after each write. */
@@ -187,7 +190,7 @@ export class ArtifactStore extends EventEmitter<{ changed: [StoreChange]; owner:
     const homeProblem = homeRootProblem(workspace?.resolve(fields.root) ?? resolve(fields.root));
     if (homeProblem) throw new OpenArtifactsError('invalid_argument', homeProblem);
     const record: ArtifactRecord = {
-      id: newArtifactId(),
+      id: fields.id ?? newArtifactId(),
       root: workspace?.resolve(fields.root) ?? resolve(fields.root),
       ...(identity ? { workspaceDirectory: identity } : {}),
       ...(fields.project ? { project: resolve(fields.project) } : {}),
@@ -208,6 +211,7 @@ export class ArtifactStore extends EventEmitter<{ changed: [StoreChange]; owner:
       ...(fields.folderId ? { folderId: fields.folderId } : {}),
       ...(fields.template ? { template: fields.template } : {}),
       ...(fields.restricted ? { restricted: fields.restricted } : {}),
+      ...(fields.remote ? { remote: fields.remote } : {}),
     };
     ensureDir(record.root);
     const marker: ArtifactMarker = {

@@ -29,6 +29,7 @@ export * from './session.ts';
 export * from './collab/agent-target.ts';
 export * from './shell.ts';
 export * from './agent.ts';
+export * from './synced.ts';
 export * from './downloads.ts';
 export * from './export-delivery.ts';
 export * from './typing-focus.ts';

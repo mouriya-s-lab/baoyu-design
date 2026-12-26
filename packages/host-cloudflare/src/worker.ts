@@ -144,6 +144,13 @@ export class ArtifactObject {
   async webSocketError(ws: unknown): Promise<void> {
     await this.webSocketClose(ws);
   }
+
+  /** The room's alarm: a change that still waits for its number (`room-changes.ts`). */
+  async alarm(): Promise<void> {
+    if (!this.#room) return;
+    await ensureMigrated(this.#driver, this.#env.DB);
+    await this.#room.alarm();
+  }
 }
 
 /** The site hub. */

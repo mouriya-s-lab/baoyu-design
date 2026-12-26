@@ -10,6 +10,7 @@
  */
 
 import type { ArtifactRole, CloudAgentView, CloudMember, CloudSiteUi, GeneralAccess, HomeBoot, ShareCloudView, ShareRequest, ShareRole, ShareView, ShellBoot, SitePeopleKind } from '@openartifactsai/protocol';
+import { ago } from './format.ts';
 import type { MessageKey } from './i18n.ts';
 import { typePageOf } from './site-types.ts';
 import { siteSampleOf } from './site-models.ts';
@@ -228,12 +229,23 @@ export interface CloudSaid {
   vars?: Record<string, string | number>;
 }
 
+/** Whether the owner's computer keeps a copy and syncs it from time to time: what is sent goes with the next sync. */
+export const syncsLater = (agent: CloudAgentView | null | undefined): agent is CloudAgentView & { syncedAt: string } => agent?.state === 'offline' && !!agent.syncedAt;
+
+/** "Synced with <owner>'s computer 2 hours ago. What you send is delivered at the next sync." */
+export function cloudSyncedLine(syncedAt: string, owner: boolean, ownerName = '', now?: number): CloudSaid {
+  const when = ago(syncedAt, now);
+  if (owner) return { key: 'askCloudSyncedYou', vars: { when } };
+  return ownerName.trim() ? { key: 'askCloudSynced', vars: { owner: ownerName.trim(), when } } : { key: 'askCloudSyncedOwner', vars: { when } };
+}
+
 /**
  * What the Ask pane says of the owner's agent on a cloud host ({@link CloudAgentView}): whether a request reaches it
- * now, later, on its session's next turn, or waits for one to be connected or picked. `owner`: the viewer is the owner
- * (the words say "you").
+ * now, at the next sync of the owner's computer, later, on its session's next turn, or waits for one to be connected or
+ * picked. `owner`: the viewer is the owner (the words say "you"); `ownerName`: what the site calls them.
  */
-export function cloudAskLine(agent: CloudAgentView, owner: boolean): CloudSaid {
+export function cloudAskLine(agent: CloudAgentView, owner: boolean, ownerName = ''): CloudSaid {
+  if (syncsLater(agent)) return cloudSyncedLine(agent.syncedAt, owner, ownerName);
   const vars = { agent: agent.name };
   switch (agent.state) {
     case 'online':
@@ -256,6 +268,7 @@ export function cloudAskLine(agent: CloudAgentView, owner: boolean): CloudSaid {
 export function cloudSentLine(status: string | undefined, agent: CloudAgentView): CloudSaid {
   const vars = { agent: agent.name };
   if (status === 'delivered') return agent.unowned ? { key: 'sentCloudUnowned' } : { key: agent.wakesIdle === false ? 'sentCloudNextTurn' : 'sentCloudDelivered', vars };
+  if (syncsLater(agent)) return { key: 'sentCloudSynced', vars: { when: ago(agent.syncedAt) } };
   if (agent.state === 'mcp') return { key: 'sentCloudMcp', vars };
   if (agent.state === 'offline' || agent.state === 'online') return { key: 'sentCloudOffline', vars };
   return { key: 'sentCloudNone' };

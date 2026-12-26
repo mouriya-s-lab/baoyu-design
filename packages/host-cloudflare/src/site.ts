@@ -491,6 +491,7 @@ export class Site {
     const catalog = await this.ready();
     const sessions = await catalog.purgeExpiredSessions();
     const codes = await catalog.expireDeviceCodes();
+    await catalog.purgeNews();
     const plugins = this.plugins;
     const trashed = await purgeExpiredTrash(catalog, (id) => this.removeArtifact(id), {
       days: parseTrashDays(stringVars(this.env)),

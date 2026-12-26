@@ -166,8 +166,8 @@ export async function askDifferentVersion(): Promise<void> {
     result = sendFailure(error);
   }
   if (result.status === 'failed') return copy();
-  const { name, wakesIdle } = useWorking.getState();
-  toast.add(agentResultMessage(result, REQUEST_SUBJECT, { name, wakesIdle }));
+  const { name, wakesIdle, syncedAt } = useWorking.getState();
+  toast.add(agentResultMessage(result, REQUEST_SUBJECT, { name, wakesIdle, syncedAt }));
 }
 
 /** Asks the agent to lay the film out in more aspect ratios; the tiles wait for them. */

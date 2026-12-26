@@ -47,7 +47,8 @@ export function useAgentBadge(): AgentBadge {
   const name = useWorking((s) => s.name);
   const wakesIdle = useWorking((s) => s.wakesIdle);
   const unowned = useWorking((s) => s.unowned);
-  return useMemo(() => ({ available, name, wakesIdle, ...(unowned ? { unowned: true } : {}) }), [available, name, wakesIdle, unowned]);
+  const syncedAt = useWorking((s) => s.syncedAt);
+  return useMemo(() => ({ available, name, wakesIdle, ...(unowned ? { unowned: true } : {}), ...(syncedAt ? { syncedAt } : {}) }), [available, name, wakesIdle, unowned, syncedAt]);
 }
 
 /**

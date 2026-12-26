@@ -195,9 +195,11 @@ describe('published dashboard live data in Chrome', { skip: skip() }, () => {
     assert.ok(id, adopted.stdout);
     const published = await cli(['publish', folder]);
     assert.equal(published.code, 0, published.stderr);
-    const [said, dataSaid] = published.stdout.trim().split('\n');
-    assert.equal(said, `Published to cloud: ${app}/a/${id}`);
-    assert.match(dataSaid ?? '', /^Its live data was not published: /);
+    assert.equal(published.stdout.split('\n')[0], `Published to cloud: ${app}/a/${id}`);
+    assert.match(published.stdout, /^Its live data was not published: /m);
+    // Edited on the site from here on: Refresh there reaches this computer at once.
+    const live = await cli(['sync', id, '--live']);
+    assert.equal(live.code, 0, live.stdout + live.stderr);
     await sleep(1000);
     assert.equal(fs.existsSync(path.join(folder, 'db', 'data', 'live.json')), false, 'rows were taken without the owner’s word');
     const daemonState = JSON.parse(fs.readFileSync(path.join(daemonHome, 'daemon.json'), 'utf8'));

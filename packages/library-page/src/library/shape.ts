@@ -51,6 +51,7 @@ export function pageView(a: Partial<ArtifactView>, harness: string): PageArtifac
     shared: !!a.shared,
     ...(Array.isArray(a.shares) ? { shares: sharesOf(a.shares) } : {}),
     webShare: a.webShare?.url ? { url: a.webShare.url, manage: webShareAccountUrl(a.webShare.endpoint) } : null,
+    ...(a.remote?.url ? { published: { site: a.remote.name, url: a.remote.url, mode: a.remote.mode === 'local' ? ('local' as const) : ('live' as const) } } : {}),
     thumbnail: thumbnailStamp(a.thumbnail),
     ...(a.thumbnailPicked ? { picked: true } : {}),
     ...(a.thumbnailDark ? { darkThumbnail: true } : {}),

@@ -7,6 +7,9 @@
  * Events: `rename` when an entry appears or goes (create, delete, either side of a rename), `change` when a file's
  * bytes or times change. The filename is relative to the watched path (its own name when a file is watched), with `/`
  * separators.
+ *
+ * {@link onCommitted} is not Node's: it tells synchronously, before the call that made the changes returns, so what a
+ * listener writes to the object's storage is kept together with them.
  */
 import { Buffer } from 'node:buffer';
 import { EventEmitter } from 'node:events';
@@ -84,19 +87,35 @@ function isWorkerd(): boolean {
   return typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
 }
 
-/** Changes of the call running now, reported once it has committed. */
-let pending: { path: string; event: WatchEvent }[] = [];
+/** Called with the paths of files (or folders of them) that changed, relative to the root it listens at. It must not throw. */
+export type CommitListener = (paths: string[]) => void;
 
-/** Notes a change made by the current call. */
-export function changed(path: string, event: WatchEvent): void {
-  if (watchers.size > 0) pending.push({ path, event });
+const listeners = new Map<CommitListener, string>();
+
+/** Tells `listener` of every change below `root` as it commits; answers how to stop. An empty folder made or removed is not told. */
+export function onCommitted(root: string, listener: CommitListener): () => void {
+  listeners.set(listener, root);
+  return () => void listeners.delete(listener);
 }
 
-/** The current call committed: report its changes on a later macrotask. */
+/** Changes of the call running now, reported once it has committed. */
+let pending: { path: string; event: WatchEvent; empty: boolean }[] = [];
+
+/** Notes a change made by the current call. `empty`: it made or removed a folder with nothing in it. */
+export function changed(path: string, event: WatchEvent, options: { empty?: boolean } = {}): void {
+  if (watchers.size > 0 || listeners.size > 0) pending.push({ path, event, empty: options.empty === true });
+}
+
+/** The current call committed: report its changes, to watchers on a later macrotask. */
 export function flushChanges(): void {
   if (pending.length === 0) return;
   const batch = pending;
   pending = [];
+  for (const [listener, root] of [...listeners]) {
+    const paths = batch.filter(({ path, empty }) => !empty && path.startsWith(`${root}/`)).map(({ path }) => path.slice(root.length + 1));
+    if (paths.length > 0) listener(paths);
+  }
+  if (watchers.size === 0) return;
   setTimeout(() => {
     for (const { path, event } of batch) for (const watcher of [...watchers]) watcher.report(path, event);
   }, 0);

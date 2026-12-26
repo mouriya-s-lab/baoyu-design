@@ -76,7 +76,7 @@ function AgentProgress({ thread }: { thread: CommentThread }): ReactNode {
       <Initial name={name} agent size="md" />
       <div className="min-w-0 flex-1">
         {/* Wraps: a note that says what to do is longer than the card is wide. */}
-        {waits ? <TargetWaiting thread={thread.id} /> : <span className="block break-words">{status === 'pending' && !taken ? (agent?.busy ? uiFormat`Queued while ${name} is busy` : queuedNote({ name, ...(agent?.wakesIdle !== undefined ? { wakesIdle: agent.wakesIdle } : {}), ...(agent?.unowned ? { unowned: true } : {}) }, KIT_WORDS)) : thread.agent?.drafted ? draftedText(name).label : uiText('Working…')}</span>}
+        {waits ? <TargetWaiting thread={thread.id} /> : <span className="block break-words">{status === 'pending' && !taken ? (agent?.busy ? uiFormat`Queued while ${name} is busy` : queuedNote({ name, ...(agent?.wakesIdle !== undefined ? { wakesIdle: agent.wakesIdle } : {}), ...(agent?.unowned ? { unowned: true } : {}), ...(agent?.syncedAt ? { syncedAt: agent.syncedAt } : {}) }, KIT_WORDS)) : thread.agent?.drafted ? draftedText(name).label : uiText('Working…')}</span>}
         {session && !waits ? (
           <span data-agent-session="" title={session.tip} className="block truncate text-[11px] opacity-80">
             {session.text}

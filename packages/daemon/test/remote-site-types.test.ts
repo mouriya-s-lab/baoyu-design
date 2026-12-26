@@ -42,6 +42,8 @@ before(async () => {
   host = real.host;
   ({ user: ada, cookie: adaCookie } = await real.person('Ada', 'ada@example.com'));
   daemon = await startDaemon({ port: 0, quiet: true, shellDir, homeDir: join(shellDir, 'no-home') });
+  // These are about artifacts edited on their site; `replica-*.test.ts` is about local copies.
+  daemon.link.newMode = 'live';
   state = (await readDaemon())!;
   const start = await api<{ user_code: string }>(state, 'remotes.add', { name: 'cloud', host: real.app });
   assert.equal((await real.decide(adaCookie, start.user_code)).status, 200);

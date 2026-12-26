@@ -145,7 +145,8 @@ test('the Link and MCP services carry pages only where they run; a change not ma
   assert.ok(cloudflareLinkServices({ ...base, pages: { build: frameBuild() } }, ctx).pages);
   assert.ok(cloudflareMcpServices({ ...base, pages: { build: frameBuild() } }, ctx, mcpTypesOf([])).pages);
   assert.equal(cloudflareMcpServices(base, ctx, mcpTypesOf([])).pages, undefined);
-  const pages = roomPageServices({ room: () => room as never }, ctx.events);
+  const numbered: string[] = [];
+  const pages = roomPageServices({ room: () => room as never }, ctx.events, { noteChange: async (id: string) => (numbered.push(id), true) });
   assert.deepEqual(await pages.capabilities('art_x'), { db: true });
   await pages.setCapabilities('art_x', { db: true, identity: true }, 'mcp');
   assert.deepEqual(emitted, [{ name: 'artifact-changed', payload: { id: 'art_x', author: 'mcp', capabilities: { db: true, identity: true } } }]);
@@ -154,4 +155,6 @@ test('the Link and MCP services carry pages only where they run; a change not ma
   calls.length = 0;
   await pages.setCapabilities('art_x', { db: true }, 'agent');
   assert.equal(emitted.length, 1);
+  // Each change got its number, and the unchanged one none.
+  assert.deepEqual(numbered, ['art_x', 'art_x']);
 });

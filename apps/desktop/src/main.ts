@@ -62,6 +62,7 @@ import { installDirOf, InstalledApps } from './installed-apps.ts';
 import { adoptLegacyPartitions, adoptLegacyUserData, legacyInstallDirOf, useSafeStorageName } from './legacy.ts';
 import {
   createArg,
+  editedOn,
   etagArg,
   folderCreateArg,
   folderDeleteArg,
@@ -768,7 +769,7 @@ async function start() {
     return true;
   };
   /** The library's word on an open tab's artifact (its title and type). */
-  /** Open tabs' artifacts last seen published (by id → the site's name), to follow one that was just published. */
+  /** Open tabs' artifacts by the site each was last seen edited on (`editedOn`), to follow one that goes there or comes back. */
   const publishedTo = new Map<string, string | null>();
   const describe = async (id: string) => {
     if (SITE_TAB.test(id)) return;
@@ -779,13 +780,17 @@ async function start() {
       log(`artifact ${id}: ${errorInfo(error).message ?? error}`);
     }
   };
-  /** An open local tab whose artifact was just published (now on a site that can be reached): loaded again, there. */
+  /**
+   * An open tab whose artifact is edited elsewhere now: on a site that can be reached (just published, or worked on live),
+   * its page there; on a local copy again, its page here.
+   */
   const followPublishing = async (id: string) => {
     const was = publishedTo.get(id) ?? null;
     try {
       const record = await library.record(id);
-      const now = record?.remote?.name ?? null;
+      const now = editedOn(record);
       publishedTo.set(id, now);
+      if (record?.remote && !now) tabs.followLocal(id);
       if (now && now !== was && servers.remotes.some((remote) => remote.name === now && remote.reachable)) await tabs.followPublished(id);
     } catch (error) {
       log(`artifact ${id}: ${errorInfo(error).message ?? error}`);
@@ -796,7 +801,7 @@ async function start() {
     void describe(id);
     if (!publishedTo.has(id))
       void library.record(id).then(
-        (record) => publishedTo.set(id, record?.remote?.name ?? null),
+        (record) => publishedTo.set(id, editedOn(record)),
         () => {},
       );
     return id;
@@ -1150,6 +1155,9 @@ async function start() {
   answer('library:duplicate', (id) => library.duplicate(idArg(id)));
   // A copy of an artifact shared to the web, where the daemon puts new ones; the page opens it as a card opens one.
   answer('library:import-link', (url) => library.importLink(linkArg(url)));
+  answer('library:copies.status', (id) => library.copies.status(idArg(id)));
+  answer('library:copies.sync', (id) => library.copies.sync(idArg(id)));
+  answer('library:copies.mode', (id, mode) => library.copies.mode(idArg(id), mode === 'local' ? 'local' : 'live'));
   answer('library:design-default', (id, on) => library.designDefault(idArg(id), on === true));
   answer('library:create', async (request) => {
     // `folderId`: the library folder the page shows, which the new artifact is filed in (its files go where they would).

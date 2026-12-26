@@ -21,9 +21,10 @@ export interface ArtifactFiles {
    * Each write is checked on its own (`if_match`: the etag expected, null = must not exist, undefined = no check).
    * Paths under `doc/` and `sheet/` are refused (the server is their only writer), as are `.artifact.json`,
    * `history/` (each server keeps its own version history), `_agent/`, paths an archive leaves out and paths that climb out: the whole request fails with
-   * `invalid_argument` (or `too_large` past a path's size limit) before anything is written.
+   * `invalid_argument` (or `too_large` past a path's size limit) before anything is written. `atomic`: one `if_match`
+   * that does not hold refuses all of them; the answer then names the conflicts and nothing was written.
    */
-  write(artifactId: string, writes: LinkWrite[], author: string): Promise<LinkWriteResult[]>;
+  write(artifactId: string, writes: LinkWrite[], author: string, options?: { atomic?: boolean }): Promise<LinkWriteResult[]>;
 }
 
 /** Which users have a Link connected (the registry behind the rooms' `LinkPresence`). */
@@ -137,10 +138,12 @@ export interface PageServices {
   /** A page artifact's declared capabilities (its `.artifact.json` block), or null when it is not a page here. */
   capabilities(artifactId: string): Promise<Record<string, unknown> | null>;
   /**
-   * Replaces them (the whole block) and tells the open pages (they rewire); `author` other than the Link's sends the
-   * change to the owner's Link (an `artifact` event with `capabilities`). Refuses a non-page with `invalid_argument`.
+   * Replaces them (the whole block) and tells the open pages (they rewire); a change gives the artifact a new change
+   * number. The owner's Link is told (an `artifact` event with `capabilities`) by an `author` other than the Link's;
+   * with `from`, the linked computer the change comes from, their other computers are. Refuses a non-page with
+   * `invalid_argument`.
    */
-  setCapabilities(artifactId: string, capabilities: Record<string, unknown>, author: string): Promise<void>;
+  setCapabilities(artifactId: string, capabilities: Record<string, unknown>, author: string, from?: string): Promise<void>;
 }
 
 /** The scope a Link token carries; every Link route requires it. */

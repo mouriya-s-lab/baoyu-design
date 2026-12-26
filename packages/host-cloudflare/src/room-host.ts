@@ -259,6 +259,8 @@ export function createProductRoomHost(options: ProductRoomHostOptions): ProductR
     },
   };
 
+  const noteChange = (id: string, since?: { since?: string }): Promise<boolean> => catalog.noteChange(id, since);
+
   /** Design system `sourceId` and its files (in its own object), when `ref` may open it. */
   const systemFor = async (sourceId: string, ref: PrincipalRef): Promise<HostedSystemSource | null> => {
     const found = await lookUp(sourceId, ref);
@@ -496,6 +498,7 @@ export function createProductRoomHost(options: ProductRoomHostOptions): ProductR
         }
       : {}),
     typeApi,
+    noteChange,
     ...(options.pages ? { pages: pageHost(options.pages.types, options.pages.network) } : {}),
     // One artifact per object: what is kept here is that artifact's owner's.
     presenceChanged: () => presence.clear(),

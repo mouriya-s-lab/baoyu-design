@@ -209,6 +209,12 @@ describe('the Share panel and a site with both ways of sharing', { skip: skip() 
     removeTmp(ctx.tmp);
   });
 
+  /** The page in front again: Chrome all but stops the timers of a tab behind another, and the panel asks on one. */
+  const shown = async page => {
+    await page.cdp('Page.bringToFront');
+    return page;
+  };
+
   it('three sites, nothing shared: every card is one row until it is opened', T, async () => {
     const page = await openPanel(ctx.liveDeck);
     try {
@@ -261,7 +267,7 @@ describe('the Share panel and a site with both ways of sharing', { skip: skip() 
     assert.ok(await page.waitFor(`!!${q(inCard('official', '[data-share-sync-choice]'))}`, 10000), await body(page));
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll(${J(inCard('official', '[data-share-sync-option]'))})].map(o => o.innerText.split('\\n'))`), [
       ['The version I update', 'You send a version, people see that version'],
-      ['Live', 'People comment and edit together; the site’s copy is the original'],
+      ['Live', 'People comment and edit together on the site; your computer keeps a copy that syncs with it'],
     ]);
     // Signed in for snapshots first, from the card.
     await click(page, '[data-share-signin="official"]');
@@ -316,7 +322,7 @@ describe('the Share panel and a site with both ways of sharing', { skip: skip() 
   });
 
   it('shares live where only people signed in can open it: “Anyone signed in with the link”', T, async () => {
-    const page = ctx.page;
+    const page = await shown(ctx.page);
     assert.equal(await page.evaluate(`${q('[data-share-sync-option="live"]')}.getAttribute('aria-checked')`), 'true');
     assert.ok(await page.waitFor(`!!${q('[data-share-confirm="live"]')}`, 15000), await body(page));
     assert.match(await text(page, '[data-share-confirm-signed-in]'), /Only people signed in to Open Artifacts can open it with the link/);
@@ -355,7 +361,7 @@ describe('the Share panel and a site with both ways of sharing', { skip: skip() 
   });
 
   it('scope_missing: “Sign in again to manage access from here”, and its button signs in again', T, async () => {
-    const page = ctx.page;
+    const page = await shown(ctx.page);
     const scopes = new Map(ctx.host.scopes);
     const before = ctx.host.shareChanges.length;
     // The site takes the scope away while the menu is open (once the daemon reads that, the menu would go).
@@ -392,7 +398,7 @@ describe('the Share panel and a site with both ways of sharing', { skip: skip() 
       assert.ok(await page.waitFor(`!!${q('[data-share-convert="live"]')}`, 15000), await body(page));
       const lines = await page.evaluate(`[...document.querySelectorAll('[data-share-convert-lines] li')].map(l => l.textContent)`);
       assert.deepEqual(lines, [
-        'The copy on Open Artifacts becomes the original, and this folder a working copy that syncs with it.',
+        'It is published to Open Artifacts. This folder stays, as a copy that syncs with it.',
         `The link people have now, ${snapshotUrl}, will lead to the live artifact. Its automatic updates stop.`,
         'People need to sign in to Open Artifacts to open it.',
       ]);
@@ -569,7 +575,7 @@ describe('the Share panel and a site with both ways of sharing', { skip: skip() 
 
   it('the plan ended: the site keeps a live share read-only; Upgrade, or turn it back into a snapshot', T, async () => {
     // The Shell opened before it was shared live (opened now, it would go to the site); its panel asks again every few seconds.
-    const page = ctx.page;
+    const page = await shown(ctx.page);
     try {
       assert.ok(await page.waitFor(`!!${q('[data-share-locked-notice="upgrade_required"]')}`, 15000), await body(page));
       assert.match(await text(page, '[data-share-locked-notice]'), /^Open Artifacts keeps it read-only/);

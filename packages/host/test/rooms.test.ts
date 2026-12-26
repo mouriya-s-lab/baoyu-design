@@ -7,6 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { statSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, request, type IncomingHttpHeaders, type IncomingMessage, type Server } from 'node:http';
 import type { Socket } from 'node:net';
@@ -15,7 +16,7 @@ import { dirname, join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { after, before, describe, it, test } from 'node:test';
-import { artifactUrl, shellPath } from '@openartifactsai/protocol';
+import { artifactUrl, linkSynced, shellPath } from '@openartifactsai/protocol';
 import type { Viewer } from '@openartifactsai/runtime/capabilities';
 import { API } from '@openartifactsai/runtime/http-api';
 import { TYPES } from '@openartifactsai/type-server';
@@ -26,7 +27,9 @@ import type { ArtifactRole, ArtifactRow, HostConfig, Principal, UserRecord } fro
 import { dispatchByHost, withoutCookies } from '../src/node/content.ts';
 import { DEFAULT_ASSETS_DIR, parseNodeEnv } from '../src/node/env.ts';
 import { createRooms, type HostRooms } from '../src/node/rooms.ts';
+import { createArtifactFiles } from '../src/node/files.ts';
 import { openSqlite } from '../src/node/sqlite.ts';
+import { assertNumbered, assertQuiet, TYPE_CHANGES, type ChangeSite } from './change-kinds.ts';
 
 interface Answer {
   status: number;
@@ -184,7 +187,7 @@ describe('rooms', () => {
 
     events.on('outbox', (payload) => (heard.outbox ??= []).push(payload));
     events.on('artifact-touched', (payload) => (heard['artifact-touched'] ??= []).push(payload));
-    rooms = await createRooms({ config, catalog, dataDir: join(dir, 'data'), assetsDir: assets, events, linkPresence: { online: (id) => online.has(id) }, systemSettleMs: 50, log: (line) => void logged.push(line) });
+    rooms = await createRooms({ config, catalog, dataDir: join(dir, 'data'), assetsDir: assets, events, linkPresence: { online: (id) => online.has(id) }, systemSettleMs: 50, changeWatch: { settleMs: 60, lookMs: 150 }, log: (line) => void logged.push(line) });
     route = dispatchByHost({ rooms, app: (_req, res) => res.writeHead(404).end('app') });
 
     board = await catalog.createArtifact({ type: 'whiteboard', title: 'Retro', ownerUser: ada.id, generalAccess: 'link' });
@@ -505,6 +508,72 @@ describe('rooms', () => {
     await rooms.typeApi.touch(doc.id, { author: 'agent', paths: ['doc/doc.json'] });
     assert.equal((await catalog.getArtifact(doc.id))?.title, 'Docs Browser QA');
     assert.equal(heard['artifact-touched']!.at(-1)?.title, 'Docs Browser QA');
+  });
+
+  /** An artifact of the rooms as `change-kinds.ts` asks for it, with the files it has at first. */
+  const changing = async (type: string, files: Record<string, string>): Promise<{ row: ArtifactRow; site: ChangeSite }> => {
+    const row = await catalog.createArtifact({ type, title: 'Changing', ownerUser: ada.id });
+    await mkdir(rooms.rootOf(row.id), { recursive: true });
+    for (const [path, text] of Object.entries(files)) {
+      await mkdir(dirname(join(rooms.rootOf(row.id), path)), { recursive: true });
+      await writeFile(join(rooms.rootOf(row.id), path), text);
+    }
+    const path = await pathFor(row, userOf(ada), 'owner');
+    const reads = createArtifactFiles((id) => rooms.rootOf(id));
+    return {
+      row,
+      site: {
+        async page(route, sent = {}) {
+          const body = sent.bytes ?? (sent.body === undefined ? undefined : JSON.stringify(sent.body));
+          const answer = await call(port, body === undefined ? 'GET' : 'POST', path + route, { host: hostOf(row.id), ...(body === undefined ? {} : { 'content-type': sent.type ?? 'application/json' }) }, body);
+          assert.equal(answer.status, 200, `${route}: ${answer.body}`);
+          return json(answer);
+        },
+        action: async (name, args) => (await rooms.action(row.id, name, args)) as Record<string, unknown>,
+        async number() {
+          const [found] = await catalog.driver.all<{ n: number; at: string }>('SELECT change_seq AS n, changed_at AS at FROM artifacts WHERE id = ?', [row.id]);
+          return { change: Number(found!.n), at: found!.at };
+        },
+        files: async () => Object.fromEntries(Object.entries(await reads.manifest(row.id)).filter(([name]) => linkSynced(name)).map(([name, { etag }]) => [name, etag])),
+        newest: (paths) => Math.max(0, ...paths.map((name) => statSync(join(rooms.rootOf(row.id), name), { throwIfNoEntry: false })?.mtimeMs ?? 0)),
+      },
+    };
+  };
+
+  for (const [type, { files, kinds }] of Object.entries(TYPE_CHANGES)) {
+    it(`gives a ${type} artifact a change number for every kind of change, and none without one`, async () => {
+      const { site } = await changing(type, files);
+      const memo = {};
+      for (const kind of kinds) await assertNumbered(site, kind, memo);
+      await site.page('_api/session');
+      await assertQuiet(site);
+      assert.deepEqual(logged.filter((line) => line.startsWith('artifact changes:')), []);
+    });
+  }
+
+  it("a page's save, a push and an agent's publish on the same version of a file: one of them wins, and its content stays", async () => {
+    const { row, site } = await changing('design', { ...TYPE_CHANGES.design!.files, 'project/other.html': 'other' });
+    // Link and MCP each have their own.
+    const [link, mcp] = [0, 1].map(() => createArtifactFiles((id) => rooms.rootOf(id), { exclusive: rooms.exclusive })) as [ReturnType<typeof createArtifactFiles>, ReturnType<typeof createArtifactFiles>];
+    const path = 'project/index.dc.html';
+    const page = await pathFor(row, userOf(ada), 'owner');
+    await site.page('_api/session');
+    const won = { page: 0, link: 0, mcp: 0 };
+    for (let round = 0; round < 60; round++) {
+      const { [path]: file, 'project/other.html': other } = await link.manifest(row.id);
+      const b64 = (text: string): string => Buffer.from(text).toString('base64');
+      const wait = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+      const [saved, pushed, published] = await Promise.all([
+        wait(round % 3).then(() => call(port, 'POST', `${page}_api/publish`, { host: hostOf(row.id), 'content-type': 'application/json' }, JSON.stringify({ client: 'p', files: { [path]: { content: `page ${round}`, ifMatch: file!.etag } } }))),
+        wait(round % 4).then(() => link.write(row.id, [{ path, content: b64(`link ${round}`), if_match: file!.etag }, { path: 'project/other.html', content: b64(`link ${round}`), if_match: other!.etag }], 'owner', { atomic: true })),
+        wait(round % 5).then(() => mcp.write(row.id, [{ path, content: b64(`mcp ${round}`), if_match: file!.etag }], 'agent')),
+      ]);
+      const winners = [...(saved.status === 200 ? ['page'] : []), ...(pushed.some((r) => 'conflict' in r) ? [] : ['link']), ...(published.some((r) => 'conflict' in r) ? [] : ['mcp'])] as Array<keyof typeof won>;
+      assert.equal(winners.length, 1, `round ${round}: ${JSON.stringify({ winners, saved: saved.body, pushed, published })}`);
+      assert.equal(await readFile(join(rooms.rootOf(row.id), path), 'utf8'), `${winners[0]} ${round}`);
+      won[winners[0]!]++;
+    }
+    assert.equal(won.page + won.link + won.mcp, 60);
   });
 
   it('serves an upload by its content host, opening the artifact when no page did', async () => {

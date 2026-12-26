@@ -386,7 +386,10 @@ describe('cloud host in Chrome', { skip: skip() }, () => {
     assert.ok(id, adopted.stdout);
     const published = await cli(['publish', folder]);
     assert.equal(published.code, 0, published.stderr);
-    assert.equal(published.stdout.trim(), `Published to cloud: ${app}/a/${id}`);
+    assert.equal(published.stdout.trim().split('\n')[0], `Published to cloud: ${app}/a/${id}`);
+    // Edited on the site from here on: what follows is about changes that travel at once.
+    const live = await cli(['sync', id, '--live']);
+    assert.equal(live.code, 0, live.stdout + live.stderr);
 
     // 3. The cloud page, in the owner's Chrome.
     const page = await owner.load(`${app}/a/${id}`, { ready: "location.hostname.endsWith('.content.localhost') && document.getElementById('root')?.childElementCount > 0", ignore: IGNORE });

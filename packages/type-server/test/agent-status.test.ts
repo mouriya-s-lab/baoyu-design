@@ -32,6 +32,20 @@ test("agent status: the daemon's name for the agent, and whether an idle one is 
   assert.deepEqual(await agentStatus(root, unowned, false, 'art_unowned'), { available: true, busy: false, name: 'Agent', unowned: true });
 });
 
+test("agent status: when the owner's computer last synced, only while it is away and only a time", async () => {
+  const root = await mkdtemp(join(tmpdir(), 'oa-agent-synced-'));
+  const at = '2026-12-25T10:00:00.000Z';
+  const said: Record<string, object> = {
+    art_away: { presence: 'offline', syncedAt: at },
+    art_here: { presence: 'online', syncedAt: at },
+    art_odd: { presence: 'offline', syncedAt: '<b>now</b>' },
+  };
+  const daemon = { presence: async (id: string) => ({ canSend: true, canSendSession: true, busy: false, agentName: 'Codex', wakesIdle: true, ...said[id] }) } as unknown as TypeApi;
+  assert.deepEqual(await agentStatus(root, daemon, false, 'art_away'), { available: true, busy: false, name: 'Codex', syncedAt: at });
+  assert.deepEqual(await agentStatus(root, daemon, false, 'art_here'), { available: true, busy: false, name: 'Codex' });
+  assert.deepEqual(await agentStatus(root, daemon, false, 'art_odd'), { available: true, busy: false, name: 'Codex' });
+});
+
 test('agent status: busy while the owner session runs a turn, before it writes anything', async () => {
   const root = await mkdtemp(join(tmpdir(), 'oa-agent-running-'));
   const presence = (busy: boolean) => ({ presence: busy ? 'online' : 'offline', canSend: true, canSendSession: true, busy, agentName: 'Codex' });

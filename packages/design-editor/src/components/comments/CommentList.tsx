@@ -18,7 +18,7 @@ export function CommentList(): ReactNode {
   return (
     <AllComments
       comments={designComments}
-      agent={{ available: agent.available, name: agent.name, wakesIdle: agent.wakesIdle, ...(agent.unowned ? { unowned: true } : {}), ...(agent.session ? { session: agent.session } : {}) }}
+      agent={{ available: agent.available, name: agent.name, wakesIdle: agent.wakesIdle, ...(agent.unowned ? { unowned: true } : {}), ...(agent.syncedAt ? { syncedAt: agent.syncedAt } : {}), ...(agent.session ? { session: agent.session } : {}) }}
       top={PANEL_TOP}
       hint={uiText("Press C, then click an element, an artboard or the canvas. Drag to comment on an area.")}
     />
