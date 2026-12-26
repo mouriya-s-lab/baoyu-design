@@ -290,10 +290,10 @@ export function localizedStartPrompts(templates: readonly ManifestTemplate[], wo
   return templates.map((t) => (words.templates?.[t.id]?.name ? { ...t, name: words.templates[t.id]!.name! } : { ...t }));
 }
 
-/** The input names a prompt refers to, `{{id}}` and `{{#id}}…{{/id}}` alike. */
+/** The input names a prompt refers to, `{{id}}`, `{{#id}}…{{/id}}` and `{{^id}}…{{/id}}` alike. */
 export function promptReferences(prompt: string): string[] {
   const out = new Set<string>();
-  for (const m of prompt.matchAll(/\{\{\s*[#/]?\s*([A-Za-z0-9_-]+)\s*\}\}/g)) out.add(m[1]!);
+  for (const m of prompt.matchAll(/\{\{\s*[#^/]?\s*([A-Za-z0-9_-]+)\s*\}\}/g)) out.add(m[1]!);
   return [...out];
 }
 
@@ -303,15 +303,19 @@ export type StartValues = Record<string, string | boolean>;
 const filled = (value: string | boolean | undefined): boolean => (typeof value === 'boolean' ? value : typeof value === 'string' && value.trim() !== '');
 
 /**
- * A start prompt with the person's values put in: `{{#id}}…{{/id}}` kept only when `id` is filled in (its markers
- * dropped), then `{{id}}` replaced by the value (`true`/`false` for a boolean, empty when not given). The values are
- * put in as they are: the result is a sentence for an agent, which {@link startRequestText} labels.
+ * A start prompt with the person's values put in: `{{#id}}…{{/id}}` kept only when `id` is filled in, `{{^id}}…{{/id}}`
+ * kept only when it is not (their markers dropped), then `{{id}}` replaced by the value (`true`/`false` for a boolean,
+ * empty when not given). The values are put in as they are: the result is a sentence for an agent, which
+ * {@link startRequestText} labels.
  */
 export function renderStartPrompt(prompt: string, values: StartValues): string {
   let out = prompt;
   // Innermost first, so a section inside another is decided before its parent.
   for (let i = 0; i < 10; i++) {
-    const next = out.replace(/\{\{\s*#\s*([A-Za-z0-9_-]+)\s*\}\}((?:(?!\{\{\s*#)[\s\S])*?)\{\{\s*\/\s*\1\s*\}\}/g, (_m, id: string, inner: string) => (filled(values[id]) ? inner : ''));
+    const next = out.replace(
+      /\{\{\s*([#^])\s*([A-Za-z0-9_-]+)\s*\}\}((?:(?!\{\{\s*[#^])[\s\S])*?)\{\{\s*\/\s*\2\s*\}\}/g,
+      (_m, op: string, id: string, inner: string) => ((op === '#' ? filled(values[id]) : !filled(values[id])) ? inner : ''),
+    );
     if (next === out) break;
     out = next;
   }
@@ -387,6 +391,7 @@ export function startRequestText(o: {
   lines.push(said ? `Start this ${o.typeName}: ${said}` : `Start this ${o.typeName}.`);
   const shown = o.inputs.filter((i) => {
     const v = o.values[i.id];
+    if (i.type === 'boolean') return v === true || (i.default === true && v === false);
     if (!filled(v)) return false;
     return !(i.type === 'select' && typeof v === 'string' && isAutoOption(v));
   });

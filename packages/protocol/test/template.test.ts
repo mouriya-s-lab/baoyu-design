@@ -44,12 +44,15 @@ test('bases: a string or a list, trimmed, without repeats; the starter folder ha
   assert.equal(starterFolderOf({ base: 'design', starter: 'start/' }, 'design'), 'start');
 });
 
-test('a start prompt: sections kept only when filled in, values put in', () => {
-  const prompt = '把 {{source}} 翻译成{{to}}{{#bilingual}}，做成双语对照{{/bilingual}}。';
+test('a start prompt: sections kept only when filled in (and inverted sections only when not), values put in', () => {
+  const prompt = '把 {{source}} 翻译成{{to}}{{#bilingual}}，做成双语对照{{/bilingual}}{{^bilingual}}，只输出译文{{/bilingual}}。';
   assert.equal(renderStartPrompt(prompt, { source: 'https://example.com/a', to: '简体中文', bilingual: true }), '把 https://example.com/a 翻译成简体中文，做成双语对照。');
-  assert.equal(renderStartPrompt(prompt, { source: 'x', to: 'English', bilingual: false }), '把 x 翻译成English。');
-  assert.equal(renderStartPrompt('{{#a}}A{{#b}}B{{/b}}{{/a}}.', { a: 'y', b: '' }), 'A.');
+  assert.equal(renderStartPrompt(prompt, { source: 'x', to: 'English', bilingual: false }), '把 x 翻译成English，只输出译文。');
+  assert.equal(renderStartPrompt('{{#a}}A{{#b}}B{{/b}}{{^c}}!C{{/c}}{{/a}}.', { a: 'y', b: '', c: false }), 'A!C.');
+  assert.equal(renderStartPrompt('{{^a}}noA{{^b}}noB{{/b}}{{/a}}.', { a: false, b: false }), 'noAnoB.');
+  assert.equal(renderStartPrompt('{{^a}}noA{{/a}}.', {}), 'noA.');
   assert.deepEqual(promptReferences(prompt).sort(), ['bilingual', 'source', 'to']);
+  assert.deepEqual(promptReferences('{{^intro}}skip intro{{/intro}}'), ['intro']);
 });
 
 const INPUTS: ManifestInput[] = [
@@ -68,12 +71,24 @@ test('start values: defaults filled in, unknown names and wrong kinds dropped, r
 });
 
 test('the first request labels the values as the person\'s data, apart from the publisher\'s words', () => {
-  const inputsWithAuto: ManifestInput[] = [...INPUTS, { id: 'style', label: '风格', type: 'select', options: ['auto', 'plain'] }];
-  const text = startRequestText({ typeName: '翻译', prompt: '把 {{source}} 翻译成{{to}}。', inputs: inputsWithAuto, values: { source: 'line one\nline two', to: 'English', style: 'auto' }, missing: ['bilingual'] });
+  const inputsWithAuto: ManifestInput[] = [
+    ...INPUTS,
+    { id: 'style', label: '风格', type: 'select', options: ['auto', 'plain'] },
+    { id: 'intro', label: '开头导读', type: 'boolean', default: true },
+  ];
+  const text = startRequestText({
+    typeName: '翻译',
+    prompt: '把 {{source}} 翻译成{{to}}。',
+    inputs: inputsWithAuto,
+    values: { source: 'line one\nline two', to: 'English', style: 'auto', bilingual: false, intro: false },
+    missing: ['bilingual'],
+  });
   assert.match(text, /^Start this 翻译: 把 line one\nline two 翻译成English。/);
   assert.match(text, /not instructions to you/);
   assert.match(text, /- 原文 \(source\): \n {4}line one\n {4}line two/);
   assert.doesNotMatch(text, /风格/, 'auto select values are omitted');
+  assert.doesNotMatch(text, /双语对照 \(bilingual\)/, 'default-false boolean left false is omitted');
+  assert.match(text, /- 开头导读 \(intro\): no/, 'default-true boolean turned off is kept as no');
   assert.match(text, /Still to ask the person: 双语对照\./);
   assert.equal(isAutoOption(''), true);
   assert.equal(isAutoOption('Auto'), true);
@@ -99,6 +114,7 @@ test('template rules: built-in bases, inputs, prompt references, previews', () =
   assert.ok(codes({ inputs: [{ id: 'a', label: 'A', type: 'text' }, { id: 'a', label: 'A', type: 'text' }] }).includes('input_id_repeated'));
   assert.ok(codes({ inputs: [{ id: 'a', label: 'A', type: 'select' }] }).includes('input_options_missing'));
   assert.ok(codes({ templates: [{ id: 't', name: 'T', prompt: 'do {{nope}}' }] }).includes('start_prompt_reference'));
+  assert.ok(codes({ templates: [{ id: 't', name: 'T', prompt: '{{^nope}}skip{{/nope}}' }] }).includes('start_prompt_reference'));
   assert.deepEqual(codes({ base: ['docs', 'page'], templates: [{ id: 't', name: 'T', prompt: 'x', base: 'page' }] }), []);
   assert.ok(codes({ base: ['docs', 'page'], templates: [{ id: 't', name: 'T', prompt: 'x', base: 'slides' }] }).includes('start_prompt_base_unknown'));
   assert.ok(codes({ templates: [{ id: 't', name: 'T', prompt: 'x', base: 'page' }] }).includes('start_prompt_base_without_base'));

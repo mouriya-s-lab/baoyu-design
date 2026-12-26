@@ -14,7 +14,7 @@ import type { PageApi } from '../src/api.ts';
 import { en, fill, zh, type Key, type Translate } from '../src/i18n.ts';
 import { isAutoLanguage, languageCode, readPromptLanguage, rememberedLanguageOption, saveLanguageOption, savePromptLanguage } from '../src/languages.ts';
 import { baseLeftToAgent, carryStartForm, initialStartForm, languageFieldOf, needsStartForm, selectStartPrompt, startFilesOf, startFormLayout, startFormProblems, startFormView, startRequestOf, type StartFormState } from '../src/start-form.ts';
-import { startPromptText } from '../src/start-prompt.ts';
+import { startMoreText, startPromptText } from '../src/start-prompt.ts';
 import { ATTRIBUTION_KEY, readTemplateAttribution, saveTemplateAttribution } from '../src/template-attribution.ts';
 import { createPageStore, type PageHost } from '../src/store.ts';
 
@@ -413,6 +413,28 @@ describe('the prompt a start form makes', () => {
     // A custom type with no base (not a template) does not emit the template attribution line.
     const customView = startFormView({ id: 'board', title: 'Board', description: '', inputs: [{ id: 'topic', label: 'Topic', type: 'text' }] }, 'en');
     assert.equal(startPromptText(words(en), customView, { ...initialStartForm(customView), attribution: false }, 'open-artifacts://type/board').includes('Template attribution'), false);
+  });
+
+  it('More options summary shows default-true booleans as their label when on and as no when turned off', () => {
+    const view = startFormView(
+      {
+        ...tile,
+        inputs: [...tile.inputs!, { id: 'extra', label: 'Extra notes', type: 'boolean', default: false }],
+      },
+      'en',
+    );
+    const state = initialStartForm(view);
+    assert.equal(startMoreText(words(en), view, state), 'Time slot: 20 · Repository · More files · Live demo');
+    assert.equal(
+      startMoreText(words(en), view, { ...state, values: { ...state.values, demo: false, extra: true } }),
+      'Time slot: 20 · Repository · More files · Live demo: no · Extra notes',
+    );
+    const zhView = startFormView(tile, 'zh-CN');
+    const zhState = initialStartForm(zhView);
+    assert.equal(
+      startMoreText(words(zh), zhView, { ...zhState, values: { ...zhState.values, demo: false } }),
+      '时长：20 分钟 · Repository · More files · Live demo：否',
+    );
   });
 
   it('a default the person cleared is said, and braces in what they typed stay as typed', () => {

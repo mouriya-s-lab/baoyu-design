@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { LAST_STARTS, lastStartForm, lastStartFrom, lastStartWords, readLastStarts, saveLastStart, type LastStart } from '../src/last-start.ts';
+import { en, fill, zh as zhWords, type Key, type Translate } from '../src/i18n.ts';
 import type { TypeTile } from '../src/library/routes.ts';
 import { initialStartForm, startFormView, startTakes, type StartFormState } from '../src/start-form.ts';
 import type { StartTarget } from '../src/start-target.ts';
@@ -106,6 +107,27 @@ describe('starting it again', () => {
     assert.deepEqual(lastStartWords(view, { values: { into: 'Match my language' } }), [], 'left to the agent: nothing to say');
     const plain = startFormView({ ...tile, inputs: [tile.inputs![0]!] }, 'en');
     assert.deepEqual(lastStartWords(plain, { language: 'ja', values: {} }), ['日本語']);
+    const words = (table: Record<Key, string>): Translate => (key, params) => fill(table[key], params);
+    const withDefaultOn = startFormView(
+      {
+        ...tile,
+        inputs: [...tile.inputs!, { id: 'intro', type: 'boolean', label: 'Opening overview', default: true }],
+        i18n: { 'zh-CN': { ...tile.i18n!['zh-CN'], inputs: { ...tile.i18n!['zh-CN']!.inputs, intro: { label: '开头导读' } } } },
+      },
+      'en',
+    );
+    const withDefaultOnZh = startFormView(
+      {
+        ...tile,
+        inputs: [...tile.inputs!, { id: 'intro', type: 'boolean', label: 'Opening overview', default: true }],
+        i18n: { 'zh-CN': { ...tile.i18n!['zh-CN'], inputs: { ...tile.i18n!['zh-CN']!.inputs, intro: { label: '开头导读' } } } },
+      },
+      'zh-CN',
+    );
+    assert.deepEqual(lastStartWords(withDefaultOn, { values: { intro: true } }, 2, words(en)), []);
+    assert.deepEqual(lastStartWords(withDefaultOn, { values: { intro: false } }, 2, words(en)), ['Opening overview: no']);
+    assert.deepEqual(lastStartWords(withDefaultOn, { values: { intro: false } }), ['Opening overview: no']);
+    assert.deepEqual(lastStartWords(withDefaultOnZh, { values: { intro: false } }, 2, words(zhWords)), ['开头导读：否']);
   });
 });
 

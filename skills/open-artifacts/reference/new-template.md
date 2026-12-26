@@ -107,8 +107,8 @@ reference for every field.
 
 Input types: `text`, `longtext`, `select` (with `options`), `boolean`, `files`, `url`, `source`. Each may have
 `placeholder`, `help` and `default`. `{{id}}` puts a value into a start prompt; `{{#id}}…{{/id}}` keeps the text only
-when that input has a value. Keep `slug` equal to the folder's name and never change `uid`: it is what makes the
-template the same one everywhere.
+when that input has a value, and `{{^id}}…{{/id}}` only when it is empty or `false`. Keep `slug` equal to the folder's
+name and never change `uid`: it is what makes the template the same one everywhere.
 
 ## 4. Write its `SKILL.md`
 

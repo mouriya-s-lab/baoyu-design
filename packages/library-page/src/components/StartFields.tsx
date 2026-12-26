@@ -19,7 +19,7 @@ import { isKey, type Translate } from '../i18n.ts';
 import { isAutoLanguage, PROMPT_LANGUAGES, readPromptLanguage, rememberedLanguageOption, saveLanguageOption, savePromptLanguage, type PromptLanguage } from '../languages.ts';
 import { Icon, ICON } from '../look.tsx';
 import { baseLeftToAgent, fileSizeText, initialStartForm, selectStartPrompt, startFilesOf, startFormLayout, startFormProblems, type StartField, type StartFormState, type StartFormView, type StartProblem } from '../start-form.ts';
-import { baseName, startPromptText } from '../start-prompt.ts';
+import { baseName, startMoreText, startPromptText } from '../start-prompt.ts';
 import { readTemplateAttribution, saveTemplateAttribution } from '../template-attribution.ts';
 
 /** A start form's state: what is filled in, the prompt it makes, what keeps it from being sent, and whether the person has tried to send it. */
@@ -127,24 +127,6 @@ export function useStartForm(view: StartFormView, url: string, t: Translate, ini
       return false;
     },
   };
-}
-
-/** What More options is set to, in one line, while it is closed. */
-function moreText(t: Translate, view: StartFormView, state: StartFormState): string {
-  const layout = startFormLayout(view);
-  const said = layout.more.map((field) => {
-    const value = state.values[field.id];
-    if (field.type === 'boolean') return value === true ? field.label : '';
-    if (field.type === 'select') {
-      const text = typeof value === 'string' ? value.trim() : '';
-      return text && !isAutoOption(text) ? `${field.label}${t('start.colon')}${field.optionNames?.[text] ?? text}` : field.label;
-    }
-    if (typeof value === 'string' && value.trim()) return `${field.label}${t('start.colon')}${field.optionNames?.[value] ?? value.trim()}`;
-    return state.files[field.id]?.length ? `${field.label}${t('start.colon')}${state.files[field.id]!.map((file) => file.name).join(', ')}` : field.label;
-  });
-  const base = state.base ? baseName(t, state.base) : baseLeftToAgent(view, state.prompt) ? t('start.baseAuto') : '';
-  const attribution = view.bases.length > 0 && state.attribution === false ? t('start.attributionOff') : '';
-  return [layout.base === 'more' && base ? `${t('start.base')}${t('start.colon')}${base}` : '', ...said, attribution].filter(Boolean).join(' · ');
 }
 
 /** The form's controls, and at their end, closed, the prompt they make. `hint`: what Copy and Start do with it; `copy`: its own Copy button, when the frame has none. */
@@ -269,7 +251,7 @@ export function StartFields({ form, t, hint, copy }: { form: StartFormHandle; t:
           <summary>
             <span className="oa-start-more-title">{t('start.more')}</span>
             <span className="oa-start-more-now" data-testid="start-more-now" dir="auto">
-              {moreText(t, view, state)}
+              {startMoreText(t, view, state)}
             </span>
           </summary>
           {layout.base === 'more' && base}

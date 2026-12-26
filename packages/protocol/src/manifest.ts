@@ -25,8 +25,9 @@ export type ManifestI18n = Record<
 
 /**
  * A start prompt the home page offers for a type. `prompt` may name the type's {@link ManifestInput}s: `{{id}}` is
- * replaced by what the person filled in, and `{{#id}}…{{/id}}` is kept only when that input is filled in (a `true`
- * boolean, a non-empty text). `template.ts` renders it ({@link renderStartPrompt}).
+ * replaced by what the person filled in, `{{#id}}…{{/id}}` is kept only when that input is filled in (a `true`
+ * boolean, a non-empty text), and `{{^id}}…{{/id}}` only when it is not. `template.ts` renders it
+ * ({@link renderStartPrompt}).
  */
 export interface ManifestTemplate {
   id: string;

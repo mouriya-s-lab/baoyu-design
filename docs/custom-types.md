@@ -210,7 +210,7 @@ The same commands work on both (`types list`, `check`, `pack`, `install`…); `t
   address, text or a file). Only declared: nothing runs. Any type may have them; the home page makes them its start
   form ([Start one from the home page](#start-one-from-the-home-page)).
 - `templates` (an older field): its start prompts. `{{id}}` puts an input's value in; `{{#id}}…{{/id}}` keeps the text
-  only when the input has a value. A start prompt may also name a `base` (one of the template's bases): picking it on
+  only when the input has a value, and `{{^id}}…{{/id}}` keeps it only when the input is empty or `false`. A start prompt may also name a `base` (one of the template's bases): picking it on
   the start form switches the base to match. When there are several start prompts, **What to make** defaults to **Auto**
   (not mentioned in the prompt, and leaving the base to the agent when other start prompts name a `base`, so say in
   `SKILL.md` how to choose). You can also add an `id: "auto"` prompt (with no `base`) to give Auto a custom label. When
@@ -322,8 +322,9 @@ add files to) and what it makes (**You get**: its `summary`, else its descriptio
 - **What to make**, when the template has more than one start prompt (defaults to **Auto**, leaving the choice to the
   agent unless you pick one); **Language**; and which base to make, when it has more than one and no start prompt picks it.
 - **Anything else**, for what you want in your own words.
-- **More options**, closed: every other input (optional `select` inputs default to **Auto** when no default is set). The
-  line beside it lists the options and shows any concrete choices set. Which base to make is here too when start prompts
+- **More options**, closed: every other input (optional `select` inputs default to **Auto** when no default is set;
+  `boolean` inputs default to off unless `"default": true`). The line beside it lists the options and shows any concrete
+  choices set (including default-on toggles turned off). Which base to make is here too when start prompts
   pick it. It reads **Agent decides** while **What to make** is **Auto** (or a start prompt that leaves it to the agent);
   you can still pick one yourself.
 - **What the agent is given**, closed: all of it as one prompt, which changes with every field. It names the template

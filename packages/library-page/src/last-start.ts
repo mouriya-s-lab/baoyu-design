@@ -7,6 +7,7 @@
  * type no longer offers falls away ({@link lastStartForm}).
  */
 import { isAutoOption, isAutoPrompt } from '@openartifactsai/protocol';
+import type { Translate } from './i18n.ts';
 import { isAutoLanguage, PROMPT_LANGUAGES, type PromptLanguage } from './languages.ts';
 import { initialStartForm, languageFieldOf, selectStartPrompt, type StartFormState, type StartFormView } from './start-form.ts';
 import type { StartTarget } from './start-target.ts';
@@ -117,7 +118,7 @@ export function lastStartForm(view: StartFormView, last: LastStart): StartFormSt
  * The choices of `last` in the page's words, to know it by: what was picked other than the form's defaults (the start
  * prompt, a list's choice, a tick), else the language it was made in. At most `max`.
  */
-export function lastStartWords(view: StartFormView, last: LastStart, max = 2): string[] {
+export function lastStartWords(view: StartFormView, last: LastStart, max = 2, t?: Translate): string[] {
   const from = initialStartForm(view);
   const state = lastStartForm(view, last);
   const out: string[] = [];
@@ -134,7 +135,12 @@ export function lastStartWords(view: StartFormView, last: LastStart, max = 2): s
   for (const field of view.fields) {
     const value = state.values[field.id];
     if (field === own || value === from.values[field.id]) continue;
-    if (field.type === 'select' ? typeof value === 'string' && !isAutoOption(value) : field.type === 'boolean' && value === true) out.push(named(field.id));
+    if (field.type === 'select') {
+      if (typeof value === 'string' && !isAutoOption(value)) out.push(named(field.id));
+    } else if (field.type === 'boolean') {
+      if (value === true) out.push(named(field.id));
+      else if (value === false) out.push(t ? `${field.label}${t('start.colon')}${t('start.no')}` : `${field.label}: no`);
+    }
   }
   if (!out.length) {
     const spoken = own ? state.values[own.id] : '';

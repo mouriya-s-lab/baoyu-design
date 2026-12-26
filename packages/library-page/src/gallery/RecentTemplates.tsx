@@ -15,7 +15,7 @@ import { CardArt } from './TemplateCard.tsx';
 /** The line under a recent template's name: "Last handed to Codex · Refined", else "Used 2 hours ago". */
 export function recentLine(item: RecentTemplate, last: LastStart | undefined, tile: TypeTile | undefined, now: number, t: Translate): string {
   const to = last?.app ? t('gallery.lastTo', { app: last.app }) : t('gallery.lastUsed', { when: since(new Date(item.used).toISOString(), now, t) });
-  return [to, ...(last && tile ? lastStartWords(startFormView(tile, t('time.locale')), last) : [])].join(' · ');
+  return [to, ...(last && tile ? lastStartWords(startFormView(tile, t('time.locale')), last, 2, t) : [])].join(' · ');
 }
 
 export function RecentTemplates({ items, starts, tiles, t, onAgain }: {
