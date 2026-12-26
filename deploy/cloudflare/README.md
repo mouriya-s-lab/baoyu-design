@@ -469,8 +469,10 @@ last updated Oct 30, 2026; read 2026-11-22). Prices are USD and change; check th
 - **Durable Objects:** 1 million requests a month included, then $0.15 a million; 400,000 GB-s of duration included,
   then $12.50 a million GB-s. An object costs duration only while it is in memory; a hibernated object with WebSockets
   open costs none ([Hibernation](#hibernation)). Linked daemons and Shell
-  tabs hold such WebSockets to the site hub ([The site hub](#the-site-hub)). An open event stream (an MCP client's
-  `events/stream`, a daemon or tab from before the socket) keeps the hub in memory, about 335,000 GB-s a month when one is always open. SQLite storage: 5 GB-month included, then
+  tabs hold such WebSockets to the site hub ([The site hub](#the-site-hub)). Only an open event stream (an MCP client's
+  `events/stream`, offered only while `OA_MCP_EVENTS` has `push`, off by default; a daemon or tab from before the
+  socket, or one whose network does not pass it) keeps the hub in memory: about 335,000 GB-s for a month with one always
+  open, however many there are. SQLite storage: 5 GB-month included, then
   $0.20 per GB-month; rows read and written priced as D1.
 - **D1:** 25 billion rows read and 50 million rows written a month included, then $0.001 a million read and $1.00 a
   million written; 5 GB stored included, then $0.75 per GB-month.

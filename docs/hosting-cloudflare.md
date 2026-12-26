@@ -569,14 +569,20 @@ Not measured on a bill. From Cloudflare's pricing pages as read on 2026-11-22 (U
   artifact, and nothing else; and most tabs not even that: a page's WebSocket is hibernatable, so an object whose pages
   are all idle leaves memory after about 10 seconds and is not billed for duration while they stay connected
   ([Open pages and access changes](#open-pages-and-access-changes)). The one poll: while an artifact of a published type has pages open, its object reads
-  that type's catalog row from D1 every 30 seconds ([Published types](#published-types)), one D1 query each time. **The site hub sleeps too** while
-  computers stay connected and tabs stay open: they hold WebSockets, and each change wakes it for about 10 seconds.
-  **What keeps it awake** is an open event stream: an MCP client's `events/stream`, a computer or a tab from before the
-  site took WebSockets, and one whose network does not pass them. One that is always open keeps the hub in memory all
-  the time, with nothing happening too: about 11,000 GB-s a day, or 335,000 a month, of the 400,000 Workers Paid
-  includes for the whole account. More of them do not add to it: a site has one hub. So after an update of the site,
-  update Open Artifacts on **every** connected computer and reload the tabs left open; one old computer is enough to
-  keep the hub awake. Seen under `wrangler dev`, not measured on a bill.
+  that type's catalog row from D1 every 30 seconds ([Published types](#published-types)), one D1 query each time.
+- **The site hub** (one Durable Object for the whole site) **sleeps too, and no setup needs a connection that keeps it
+  awake.** Connected computers and open tabs hold hibernatable WebSockets: the hub leaves memory about 10 seconds after
+  the last change and is not billed for duration until the next one. A remote MCP client makes one request per call and
+  gets its feedback in tool results. **Only an open event stream keeps the hub awake:**
+  - an MCP client's `events/stream`, which the site answers only when you turn on `OA_MCP_EVENTS` with `push` (Beta, off
+    by default: [Feedback as MCP events](#feedback-as-mcp-events));
+  - a computer or a tab from before the site took WebSockets: after an update of the site, update Open Artifacts on
+    **every** connected computer and reload the tabs left open, since one old computer is enough;
+  - a computer or a tab whose network does not pass WebSockets.
+
+  A stream that stays open all month costs about 335,000 GB-s (11,000 a day), with nothing happening too. That is the
+  most the hub can use, not its usual cost: more streams do not add to it. It fits in the 400,000 GB-s a month Workers
+  Paid includes, but those are for the whole account. Seen under `wrangler dev`, not measured on a bill.
 - **D1:** rows read and written. Local counts: the home page 1 query, the artifact list 8 queries whatever its
   length. Each query is a round trip to the database; most requests make theirs together, so opening an artifact
   waits for 3 round trips (when its access was not looked up in the last 2 seconds: 5, or 6 for a person who reached
@@ -635,6 +641,9 @@ on, in `vars`:
 
 `webhook` is never on unless you name it: with it the site POSTs events to URLs that clients give it. A word other
 than `poll`, `push` and `webhook` is a configuration error naming it.
+
+**Cost.** While a client holds an `events/stream` open, the site hub stays in memory and is billed for it, up to about
+335,000 GB-s a month ([Costs](#costs)). To let the hub sleep, leave `push` out: `"poll"`, or `"poll,webhook"`.
 
 Where it runs:
 
