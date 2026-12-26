@@ -621,6 +621,12 @@ line has them). `lib/fake-agent-bin.mjs` runs it as a program and appends its ar
 - Seeded threads 7, 42 (resolved, by the agent), 128 (with news) and 1024 (no marks, on the table) show pins 7, 128 and 1024 after a reload; the page's file ends as it began and the page reports no problems.
 - The keyboard's way (`lib/annotate-keys.mjs`): F6 from the dashboard reaches the toolbar, a `toolbar` named "Marking tools" that is one Tab stop and whose controls are all named buttons; P there takes the pen. After one pen stroke, Home and the arrows reach Write comment, Return puts the keys in the comment field, Escape (the field emptied) brings them back to the toolbar, and F6 goes back to the dashboard; End, Return, Tab and Return answer Close's question with Discard. Before, F6 never reached the toolbar.
 
+**A published artifact while its site is idle or away** (`host-offline.test.mjs`, Chrome only; `lib/linked-site.mjs`)
+
+- The real Node host behind a relay that lists the Link requests and can be cut, and a real daemon the owner links in Chrome. The daemon looks at published folders every 250 ms.
+- A published whiteboard nobody touches: no Link request in 8 s (32 looks at the folder). A note written on the site then comes home, and a note file written in the folder shows on the site's open page.
+- A published doc, the relay cut: the local page opens, and words typed there with the mouse and keyboard are saved in the folder. The relay mended: the site's version is back in the folder, the typed words are under `_agent/conflicts/doc/tabs/`, and `open-artifacts wait` tells the session that the edit is not on the site.
+
 **Cloud host** (`host.test.mjs`, Chrome only)
 
 - The real host (`packages/host`) on a free port, with its own data folder and an imported whiteboard. The app is on `localhost`, and each artifact is on its own `*.content.localhost` origin.

@@ -306,8 +306,14 @@ for the live share. Check `open-artifacts remote status` for `in sync`.
 - If a sync stops partway through, the daemon remembers which files reached the site. You can keep editing those
   files while it retries the others. The agent still sees changes that reached your computer in `changed_files`
   on its next read.
+- An artifact nobody changes costs the site no requests. The daemon looks at the folder itself; it asks the site when
+  something in the folder changed, when the site says that files changed, after its connection to the site was away,
+  and every 10 minutes in case it missed something. On a network that passes no event stream it asks every 30 seconds.
 - If both change the same thing, the site's version wins and yours is kept in `_agent/conflicts/` in the folder.
   This includes edits you save while the file is downloading. The agent gets a message naming the affected files.
+- The site keeps docs and sheets itself, so what is typed in one on this computer while the site is away cannot be sent
+  there. When the site is back, its version returns to the folder; what was typed is kept in `_agent/conflicts/` first,
+  and the agent is told, so that it can make the edit again on the site if you want it.
 - Opening the artifact on your computer (`/a/<id>` on the local port) sends you to the web address while the site can
   be reached; when it cannot, the local page shows the working copy and changes wait.
 - Snapshots and exports by the agent still run on your computer, from the working copy.

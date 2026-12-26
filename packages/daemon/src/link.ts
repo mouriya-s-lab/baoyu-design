@@ -14,8 +14,14 @@
  *
  * Deletions follow the same rules. Only the paths `linkSynced` allows travel (no `.artifact.json`, no `history/`, nothing
  * the export zip leaves out), and `doc/` and `sheet/` (written only by the host's server) are pulled as a read-only
- * mirror, never pushed. When the host cannot be reached the writes stay in the working copy and the sync is retried
- * with back-off.
+ * mirror, never pushed: what was written there on this computer (its page while the host was away) is kept under
+ * `_agent/conflicts/` before the host's version replaces it. When the host cannot be reached the writes stay in the
+ * working copy and the sync is retried with back-off.
+ *
+ * An artifact nobody changes costs its host nothing: a change in the folder and the rescan timer compare the folder with
+ * `base` here first ({@link LinkHub.changedHere}), and the host is asked for its manifest only when something differs,
+ * when it says that files changed, after its event stream was away, and every {@link SITE_CHECK_MS} in case an event was
+ * missed. While the stream is down (a network that passes none) every rescan asks, as nothing else would tell.
  *
  * A pulled path counts as a person's edit (`changed_files`) when a `files` event named it, or when nothing explains
  * it otherwise: not when the agent's own forwarded call wrote it (a `link.call` is not echoed as an event), and never
@@ -125,6 +131,8 @@ const SERVER_STORES = new Set(['doc', 'workbook']);
  * macOS): a write made in that moment is never reported, and without these it would wait for the rescan timer.
  */
 const ARM_SYNC_MS: readonly number[] = [300, 1_500];
+/** How long a host that says nothing is taken to have nothing new, ms: then its manifest is read anyway. */
+const SITE_CHECK_MS = 10 * 60_000;
 /** Largest batch of pushes in one `link.files` request, bytes before base64. */
 const PUSH_BATCH_BYTES = 4 << 20;
 /** Event ids remembered per remote, so a redelivered event is acknowledged but not handled twice. */
@@ -199,6 +207,13 @@ const envMs = (name: string, fallback: number): number => {
   return process.env[name] && Number.isFinite(value) && value >= 0 ? value : fallback;
 };
 
+/**
+ * Whether a server-written path ({@link serverWrittenPath}) holds what a person or an agent wrote: a doc's manifest and
+ * tabs, a workbook's log and what goes with it. Not the bookkeeping their server writes by itself when it opens them
+ * (writing sessions, names of people, versions).
+ */
+const storeContent = (path: string): boolean => serverWrittenPath(path) && !path.startsWith('doc/history/') && !path.split('/').some((part) => part.startsWith('.'));
+
 const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
 
 const message = (error: unknown): string => (error as Error)?.message ?? String(error);
@@ -253,6 +268,10 @@ interface SignInFlow {
 interface SyncState {
   watcher: FSWatcher | null;
   debounce: ReturnType<typeof setTimeout> | undefined;
+  /** The debounced pass asks the host whatever the folder holds (not only when it differs from `base`). */
+  ask: boolean;
+  /** When the host's manifest was last read (ms), 0 before the first time. */
+  askedAt: number;
   rescan: ReturnType<typeof setInterval> | undefined;
   /** The catch-up syncs after the watch starts ({@link ARM_SYNC_MS}). */
   arming: ReturnType<typeof setTimeout>[];
@@ -280,6 +299,8 @@ interface SyncState {
 interface EventStream {
   abort: AbortController;
   connected: boolean;
+  /** It was connected and went down since: the next connection asks what changed meanwhile. */
+  away: boolean;
   attempt: number;
   lastError: string | null;
   /** {@link lastError} as a stable code. */
@@ -587,8 +608,13 @@ export class LinkHub {
     return envMs('OPEN_ARTIFACTS_LINK_RETRY_MS', 1000);
   }
 
+  /** How often the folders are compared with what was last synced, ms. */
   private get rescanMs(): number {
     return envMs('OPEN_ARTIFACTS_LINK_RESCAN_MS', 30_000);
+  }
+
+  private get siteCheckMs(): number {
+    return envMs('OPEN_ARTIFACTS_LINK_SITE_CHECK_MS', SITE_CHECK_MS);
   }
 
   /** Back-off after `attempt` failures, with jitter: 1, 2, 4 ... times the base, at most 60 times it. */
@@ -1792,7 +1818,7 @@ export class LinkHub {
 
   /** A tool wrote into the artifact's folder: sync soon. */
   wrote(record: ArtifactRecord): void {
-    if (record.remote && this.syncs.has(record.id)) this.schedule(record.id, 50);
+    if (record.remote && this.syncs.has(record.id)) this.schedule(record.id, 50, false);
     else if (!record.remote && record.autoPublish === 'pending' && this.autoMode()) {
       // Written before its automatic publish went through: try now, unless a retry after a failure already waits.
       const state = this.autos.get(record.id);
@@ -1811,6 +1837,8 @@ export class LinkHub {
     const state: SyncState = {
       watcher: null,
       debounce: undefined,
+      ask: false,
+      askedAt: 0,
       rescan: undefined,
       arming: [],
       retry: undefined,
@@ -1832,14 +1860,14 @@ export class LinkHub {
         const rel = String(name ?? '').split(sep).join('/');
         // `.artifact.json` never travels as a file, but a page's capabilities in it do (`link.capabilities`).
         if (rel && !linkSynced(rel) && rel !== '.artifact.json') return;
-        this.schedule(id, 200);
+        this.schedule(id, 200, false);
       });
       state.watcher.on('error', () => {
         state.watcher?.close();
         state.watcher = null;
       });
       state.arming = ARM_SYNC_MS.map((ms) => {
-        const timer = setTimeout(() => this.syncs.get(id) === state && this.schedule(id, 0), ms);
+        const timer = setTimeout(() => this.syncs.get(id) === state && this.schedule(id, 0, false), ms);
         timer.unref?.();
         return timer;
       });
@@ -1847,7 +1875,7 @@ export class LinkHub {
       this.o.log(`link: cannot watch ${record.root}: ${message(error)} (the rescan timer still syncs it)`);
     }
     if (this.rescanMs > 0) {
-      state.rescan = setInterval(() => this.schedule(id, 0), this.rescanMs);
+      state.rescan = setInterval(() => this.schedule(id, 0, false), this.rescanMs);
       state.rescan.unref?.();
     }
     this.schedule(id, 0);
@@ -1864,13 +1892,39 @@ export class LinkHub {
     for (const timer of state.arming) clearTimeout(timer);
   }
 
-  private schedule(id: string, delay: number): void {
+  /**
+   * Syncs after `delay` ms, joining a pass that waits. `ask: false`: something may have changed in the folder, so the
+   * host is asked only when the folder does differ from what was last synced, or when it is time to ask it anyway.
+   */
+  private schedule(id: string, delay: number, ask = true): void {
     const state = this.syncs.get(id);
     // The retry scans the whole working copy, including changes that arrive while it waits.
     if (!state || this.closed || state.retry) return;
+    state.ask ||= ask;
     clearTimeout(state.debounce);
-    state.debounce = setTimeout(() => void this.syncNow(id).catch(() => undefined), delay);
+    state.debounce = setTimeout(() => {
+      const wanted = state.ask;
+      state.ask = false;
+      if (wanted || state.running || this.siteDue(id, state) || this.changedHere(id, state)) void this.syncNow(id).catch(() => undefined);
+    }, delay);
     state.debounce.unref?.();
+  }
+
+  /** Whether the host is asked though nothing says that anything changed: no stream would tell, or it was long ago. */
+  private siteDue(id: string, state: SyncState): boolean {
+    const name = this.o.store.get(id)?.remote?.name;
+    return !name || !this.streams.get(name)?.connected || Date.now() - state.askedAt >= this.siteCheckMs;
+  }
+
+  /** Whether the working copy differs from what was last synced: a file, or a page's declared capabilities. */
+  private changedHere(id: string, state: SyncState): boolean {
+    const record = this.o.store.get(id);
+    if (!record?.remote) return false;
+    const base = record.remote.base;
+    const local = this.scan(record.root, state);
+    if (local.size !== Object.keys(base).length) return true;
+    for (const [path, etag] of local) if (base[path] !== etag) return true;
+    return this.o.needsPages?.(record) === true && !(record.remote.capabilities && sameJson(capabilitiesOfRecord(record), record.remote.capabilities));
   }
 
   /** Site notifications also wait for a pending retry, which reads the latest manifest. */
@@ -1979,12 +2033,15 @@ export class LinkHub {
     const base: Record<string, string> = { ...remote.base };
     const local = this.scan(root, state);
     const pushable = (path: string): boolean => !serverWrittenPath(path);
+    /** Written here since the last sync, in a store only the host's server writes: kept before the host's replaces it. */
+    const ownStoreEdits = new Set<string>();
     state.pending = [...new Set([...local.keys(), ...Object.keys(base)])].filter((p) => pushable(p) && (local.get(p) ?? null) !== (base[p] ?? null)).sort();
 
     await this.pushCapabilities(record, client, state);
     if (!current()) return;
     const manifest = await client.manifest(id);
     if (!current()) return;
+    state.askedAt = Date.now();
     const host = new Map<string, string>();
     for (const [path, file] of Object.entries(manifest.files ?? {})) {
       if (linkSynced(path) && file && typeof file.etag === 'string') host.set(path, file.etag);
@@ -2011,6 +2068,7 @@ export class LinkHub {
       if (!pushable(path)) {
         // The host's server writes these: the working copy mirrors it.
         if (h !== b || l !== b) pulls.push(path);
+        if (l !== null && l !== b && storeContent(path)) ownStoreEdits.add(path);
         continue;
       }
       const localChanged = l !== b;
@@ -2040,14 +2098,16 @@ export class LinkHub {
 
     const edited = new Set<string>();
     const kept: string[] = [];
+    /** Of `kept`, the ones written in a store the host's server writes ({@link ownStoreEdits}). */
+    const keptStore: string[] = [];
     /** Keeps the working copy's version under `_agent/conflicts/`, when it has one. */
-    const keep = (path: string): void => {
+    const keep = (path: string, into: string[] = kept): void => {
       const file = inside(root, path);
       if (!existsSync(file)) return;
       const copy = conflictFile(root, path);
       mkdirSync(dirname(copy), { recursive: true });
       writeFileAtomic(copy, readFileSync(file));
-      kept.push(path);
+      into.push(path);
     };
 
     // Record each completed transfer even when a later file fails. Otherwise the next local edit can
@@ -2087,6 +2147,15 @@ export class LinkHub {
             `Their version is now in the folder${hasCopies ? `; yours is kept under ${root}/_agent/conflicts/` : ''}. Read ${paths.length === 1 ? 'it' : 'them'} again (Artifact {action: "read", url, paths}) and re-apply your change.`,
         );
       }
+      const stores = keptStore.filter((path) => edited.has(path));
+      if (stores.length) {
+        this.o.log(`link: ${id}: kept what was written here in ${stores.join(', ')} under _agent/conflicts/ before the version of ${remote.name} replaced it`);
+        this.tell(
+          fresh,
+          `[Open Artifacts] "${fresh.title}" (${artifactUrl(id)}) was edited on this computer while ${remote.host} was away, and that edit is not on the site: the site keeps ${stores[0]!.startsWith('sheet/') ? 'a workbook' : 'a doc'} itself, so its version is back in the folder. ` +
+            `What was written here is kept under ${root}/_agent/conflicts/ (${stores.join(', ')}). Tell the person, and with their yes make the same edit again with Artifact {action: "call"}; never copy these files back.`,
+        );
+      }
     };
 
     let complete = false;
@@ -2116,6 +2185,8 @@ export class LinkHub {
         if (conflicts.has(path) || (pushable(path) && this.hashNow(root, path) !== (local.get(path) ?? null))) {
           conflicts.add(path);
           keep(path);
+        } else if (ownStoreEdits.has(path) || (storeContent(path) && this.hashNow(root, path) !== (local.get(path) ?? null))) {
+          keep(path, keptStore);
         }
         const file = inside(root, path);
         if (got) {
@@ -2166,7 +2237,7 @@ export class LinkHub {
     if (this.closed) return;
     const have = this.streams.get(name);
     if (have && !have.abort.signal.aborted) return;
-    const stream: EventStream = { abort: new AbortController(), connected: false, attempt: 0, lastError: null, lastCode: null };
+    const stream: EventStream = { abort: new AbortController(), connected: false, away: false, attempt: 0, lastError: null, lastCode: null };
     this.streams.set(name, stream);
     void this.runStream(name, stream);
   }
@@ -2189,13 +2260,18 @@ export class LinkHub {
         this.keeps.delete(name);
         told = this.agentsConnected(name);
         for (const item of this.o.sentFrom?.(name) ?? []) this.requestState(name, item.artifactId, item);
+        const wasAway = stream.away;
         stream.connected = true;
+        stream.away = false;
         stream.attempt = 0;
         stream.lastError = null;
         stream.lastCode = null;
-        // Reconnecting can resolve a connection or sign-in failure, but a local write may still be blocked.
         for (const [id, state] of this.syncs) {
-          if ((state.lastCode === 'unreachable' || state.lastCode === 'signed_out') && this.o.store.get(id)?.remote?.name === name) void this.syncNow(id);
+          if (this.o.store.get(id)?.remote?.name !== name) continue;
+          // Reconnecting can resolve a connection or sign-in failure, but a local write may still be blocked.
+          if (state.lastCode === 'unreachable' || state.lastCode === 'signed_out') void this.syncNow(id);
+          // What changed on the site while the stream was away may have no event left (another computer took it).
+          else if (wasAway) this.schedule(id, 0);
         }
         for await (const sse of events) {
           const event = parseLinkEvent(sse);
@@ -2213,6 +2289,7 @@ export class LinkHub {
       } finally {
         if (told) this.agentsGone(name, told);
       }
+      if (stream.connected) stream.away = true;
       stream.connected = false;
       if (signal.aborted || this.closed) break;
       const wait = this.backoff(stream.attempt++);
