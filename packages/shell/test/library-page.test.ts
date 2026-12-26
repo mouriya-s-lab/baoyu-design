@@ -141,6 +141,15 @@ describe('library page: daemon API', () => {
     assert.deepEqual((await api.list()).artifacts.map((a) => [a.id, a.sessionId]), [['mine', 'dsh-session'], ['theirs', '']]);
   });
 
+  it('duplicates: POSTs the id to artifacts.duplicate, and answers with the copy in the page shape', async () => {
+    const { fetcher, calls } = fakeFetch({ 'artifacts.duplicate': artifact('copy_1') });
+    const made = await daemonApi(fetcher).duplicate!('art_1');
+    assert.equal(made.id, 'copy_1');
+    assert.equal(made.type, 'slides');
+    assert.deepEqual(calls.map((c) => [c.url, c.init?.method]), [['/api/open-artifacts.artifacts.duplicate', 'POST']]);
+    assert.deepEqual(bodyOf(calls[0]!), { id: 'art_1' });
+  });
+
   it('imports from a link: POSTs the url to artifacts.import, and answers with the copy in the page shape', async () => {
     const { fetcher, calls } = fakeFetch({ 'artifacts.import': { ...(artifact('copy_1') as object), files: 3, bytes: 120, copied_from: 'https://openartifacts.net/a/x' } });
     const made = await daemonApi(fetcher).importLink!('https://openartifacts.net/a/abcdefghij0123456789/copy');

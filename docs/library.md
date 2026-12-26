@@ -46,6 +46,21 @@ The folder on disk, the address and the links you shared stay the same. A locked
 For a [page](types/page.md), the library keeps the name you choose without editing the HTML. A later change to
 the page's `<title>` can name it again. Editing the body alone keeps your name.
 
+## Duplicate an artifact
+
+On your computer, open the card's **More actions → Duplicate**, on the home page or in a folder. The list stays where it
+is and shows the copy, and a notice offers to **Open** it. The title menu of an open artifact has **Duplicate** too, which
+opens the copy.
+
+- The copy is named "Copy of …" (a doc: "… (copy)"), and its files are copied into a folder of their own beside the
+  original's, so changing one leaves the other as it is.
+- It is in the same library folder, keeps the template and the thumbnail of the original, and belongs to the same agent
+  session. It is not pinned, and what the original is shared as stays the original's: share the copy on its own. In a
+  library folder that is shared, it is part of what the folder shares, as anything you make there is.
+- The version history and the exported files are not copied.
+
+A site's library page has no **Duplicate**.
+
 ## The home page
 
 From the top: the **New** tiles, the **Templates** shelf, then **Your artifacts**.

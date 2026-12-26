@@ -21,12 +21,14 @@
 //  (k) A folder whose card shows an artifact's thumbnail: its card is as tall as an artifact's (the cards themselves,
 //      not their grid cells, which the grid stretches to the row), and in the list view its row is as tall as an
 //      artifact's. In both, the folder's mark (its drawing, not only its box) is as big as an artifact's glyph.
+//  (l) Duplicate in an artifact's menu, on a folder's page: the page stays, the copy is listed there with the original's
+//      thumbnail, its files are its own, and Open in the notice opens it.
 //  A folder's card is as tall as an artifact's beside it, in the light theme and the dark.
 //
 // Each page gets a thumbnail (a 1200×630 JPEG, as the Shell's capture makes) before the cases run.
 //
 // `OA_E2E_SHOTS=<folder>` saves screenshots of the home page, a folder's page, the Move to submenu, a drag, the list
-// view and the dark theme.
+// view, the dark theme, and Duplicate's menu and notice.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -557,6 +559,43 @@ describe('library folders on the home page', { skip: skip() }, () => {
       await sleep(300);
       await sameHeight(page);
       await shots(page, 'folders-home-dark.png');
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('(l) Duplicate in an artifact\'s menu lists the copy in the same folder, with its thumbnail, and offers to open it', T, async () => {
+    const folder = (await api('folders.create', { name: 'Copies', parentId: null })).folder;
+    await api('folders.move', { kind: 'artifact', id: ids.beta, to: folder.id });
+    const original = await api('artifact?id=' + ids.beta);
+    const page = await loadFolder(folder.id);
+    try {
+      await moreOf(page, card(ids.beta));
+      const labels = await page.evaluate("[...document.querySelectorAll('.oa-menu > [role=menuitem] .oa-menu-label')].map(e => e.textContent)");
+      assert.deepEqual(labels.slice(0, 5), ['Pin', 'Rename', 'Duplicate', 'Copy link', 'Share…']);
+      await shots(page, 'folders-duplicate-menu.png');
+      await clickItem(page, byText('Duplicate', "document.querySelector('.oa-menu')"));
+      assert.ok(await page.waitFor("document.querySelectorAll('[data-artifact]').length === 2", 15000), 'the copy is listed beside its original');
+      assert.ok(await page.waitFor(`!!${q('[data-testid=open-copy]')}`, 10000), 'the notice offers Open');
+      assert.match(await page.evaluate(`${q('.oa-toast-text')}.textContent`), /Duplicated as “Copy of Beta plan”/);
+      assert.equal(await page.evaluate('location.hash'), '#folder/' + folder.id, 'the page stays on the folder');
+
+      const id = await page.evaluate(`[...document.querySelectorAll('[data-artifact]')].map(e => e.dataset.artifact).find(id => id !== ${JSON.stringify(ids.beta)})`);
+      const copy = await api('artifact?id=' + id);
+      assert.equal(copy.title, 'Copy of Beta plan');
+      assert.equal(copy.folderId, folder.id);
+      assert.notEqual(copy.root, original.root);
+      assert.ok(await page.waitFor(`(img => !!img && img.complete && img.naturalWidth > 0)(${q(card(id) + ' .oa-preview img')})`, 10000), "the copy's card shows the thumbnail at once");
+      const file = path.join(copy.root, 'index.html');
+      const before = fs.readFileSync(path.join(original.root, 'index.html'), 'utf8');
+      assert.equal(fs.readFileSync(file, 'utf8'), before);
+      fs.appendFileSync(file, '<p>Only in the copy.</p>\n');
+      assert.equal(fs.readFileSync(path.join(original.root, 'index.html'), 'utf8'), before, 'a change of the copy leaves the original');
+      await shots(page, 'folders-duplicate-done.png');
+
+      await clickOn(page, '[data-testid=open-copy]');
+      assert.ok(await page.waitFor(`location.pathname === '/a/${id}'`, 20000), 'Open opens the copy');
+      assert.deepEqual(page.problems, []);
     } finally {
       await page.close();
     }

@@ -32,6 +32,8 @@ export const PATHS = Object.freeze({
   delete: `${ROUTE_BASE}.delete`,
   /** POST `?trash=<id>`: put back what the delete route took away. */
   restore: `${ROUTE_BASE}.restore`,
+  /** POST `?id=`: copies an artifact, its files too, beside the original; the copy in the page shape. */
+  duplicate: `${ROUTE_BASE}.duplicate`,
   /** GET: the daemon's library events as server-sent events (`data:` is a `LibraryEvent`). */
   events: `${ROUTE_BASE}.events`,
   /**

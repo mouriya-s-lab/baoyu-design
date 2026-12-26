@@ -53,6 +53,8 @@ export interface Toast {
   /** A finished import left the library on screen. Open and Retry act on the existing copy. */
   imported?: PageArtifact;
   retryMove?: () => Promise<void>;
+  /** The copy Duplicate just made, which Open opens. */
+  copy?: PageArtifact;
 }
 
 /** The dialog open over the page, for one artifact. */
@@ -311,6 +313,8 @@ export interface PageActions {
   setDesignDefault(artifact: PageArtifact, on: boolean): Promise<void>;
   rename(artifact: PageArtifact, title: string): Promise<void>;
   copyLink(artifact: PageArtifact): Promise<void>;
+  /** Copies an artifact ({@link PageApi.duplicate}): the list then shows the copy, and a notice offers to open it. */
+  duplicate(artifact: PageArtifact): Promise<void>;
   remove(artifact: PageArtifact): Promise<void>;
   undo(trash: string): Promise<void>;
   /** Follow the library's events; the returned function stops. */
@@ -520,6 +524,8 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
   let taking = false;
   /** The link being copied. */
   let copying = '';
+  /** The artifacts being duplicated: another Duplicate of one waits until it is done. */
+  const duplicating = new Set<string>();
   /** Only the latest reply for each card can change its title. */
   const renaming = new Map<string, symbol>();
   /** Names confirmed after the current list request began, kept until it answers. */
@@ -1007,6 +1013,27 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
           get().showToast(t('toast.copied'));
         } catch (error) {
           failed(error);
+        }
+      },
+
+      async duplicate(artifact) {
+        const { id, title } = artifact;
+        if (typeof api.duplicate !== 'function' || duplicating.has(id)) return;
+        duplicating.add(id);
+        // Large files, or a type's server that has to start first, take a while: say that it is under way.
+        const slow = setTimeout(() => get().showToast(t('toast.duplicating', { title })), 600);
+        try {
+          const copy = await api.duplicate(id);
+          clearTimeout(slow);
+          // A list asked for before the copy was made may lack it.
+          if (loading) await loading;
+          await get().reload();
+          set({ toast: { id: ++toastId, kind: 'info', message: t('toast.duplicated', { title: copy.title }), copy } });
+        } catch (error) {
+          failed(error);
+        } finally {
+          clearTimeout(slow);
+          duplicating.delete(id);
         }
       },
 

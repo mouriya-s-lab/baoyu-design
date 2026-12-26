@@ -1147,6 +1147,7 @@ async function start() {
     return out;
   });
   answer('library:restore', (trash) => library.restore(trash));
+  answer('library:duplicate', (id) => library.duplicate(idArg(id)));
   // A copy of an artifact shared to the web, where the daemon puts new ones; the page opens it as a card opens one.
   answer('library:import-link', (url) => library.importLink(linkArg(url)));
   answer('library:design-default', (id, on) => library.designDefault(idArg(id), on === true));

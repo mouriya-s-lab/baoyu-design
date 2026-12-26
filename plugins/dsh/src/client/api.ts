@@ -84,6 +84,7 @@ export const httpApi: PageApi = {
   update: (id, patch) => call<PageArtifact>(PATHS.update, { id }, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }),
   remove: (id) => call<DeleteAnswer>(PATHS.delete, { id }),
   restore: (trash) => call<PageArtifact>(PATHS.restore, { trash }),
+  duplicate: (id) => call<PageArtifact>(PATHS.duplicate, { id }),
   designDefault: async (id, on) => void (await call<object>(PATHS.designDefault, { id }, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ on }) })),
   // The copy, with the daemon's `notes` when it left something out (the route passes them on).
   importLink: (link) => call<ImportedArtifact>(PATHS.importLink, {}, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: link }) }),

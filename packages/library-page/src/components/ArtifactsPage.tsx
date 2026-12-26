@@ -24,7 +24,7 @@
  *
  * A card opens the artifact's page (the Shell: comments, share, export) where the host shows it (`PageHost.show`). Its
  * thumbnail is a picture of its editor, taken by the host (`PageHost.capture`) again when its files changed. Its menu
- * pins, renames, copies the link, opens the share panel and deletes.
+ * pins, renames, duplicates (with the host's `PageApi.duplicate`), copies the link, opens the share panel and deletes.
  *
  * With the host's settings routes (`PageEnv.settings`) the heading ends with a gear that swaps the library for the
  * settings view (SettingsView.tsx) in the same page; the store's `settings` says which section is on screen.
@@ -272,7 +272,7 @@ function FilterMenu({ anchor, filters, setFilters, types, counts, projects, site
   );
 }
 
-type Act = 'pin' | 'rename' | 'copy' | 'share' | 'delete';
+type Act = 'pin' | 'rename' | 'duplicate' | 'copy' | 'share' | 'delete';
 
 /** A host's own item in a card's "More" menu (after Share): its words, an optional icon (a 16×16 path), and what it does. */
 export interface CardAction {
@@ -288,6 +288,7 @@ function ActionsMenu({
   t,
   onClose,
   act,
+  duplicate,
   extra = [],
   onExtra,
   move,
@@ -300,6 +301,8 @@ function ActionsMenu({
   t: Translate;
   onClose(): void;
   act: (what: Act) => void;
+  /** The host can copy an artifact. */
+  duplicate: boolean;
   extra?: readonly CardAction[];
   onExtra?: (action: CardAction) => void;
   /** Move to, with the host's folders: a panel beside the menu, or a dialog on a narrow page. */
@@ -318,11 +321,11 @@ function ActionsMenu({
   // What the person's role does not allow is left out, and so are its keys (a site's library; on this computer's own
   // every artifact is the person's).
   const acts = artifactActs(artifact);
-  const item = (what: Exclude<Act, 'delete'>, icon: ReactNode | string, label: string, key: string) => (
+  const item = (what: Exclude<Act, 'delete'>, icon: ReactNode | string, label: string, key?: string) => (
     <button type="button" className="oa-menu-item" role="menuitem" aria-keyshortcuts={key} onMouseEnter={() => setOpen(null)} onClick={() => act(what)}>
       <Icon d={icon} />
       <span className="oa-menu-label">{label}</span>
-      <kbd className="oa-menu-key">{key}</kbd>
+      {key && <kbd className="oa-menu-key">{key}</kbd>}
     </button>
   );
   return (
@@ -339,6 +342,7 @@ function ActionsMenu({
     >
       {item('pin', ICON.pin, t(artifact.pinned ? 'action.unpin' : 'action.pin'), 'P')}
       {acts.rename && item('rename', ICON.rename, t('action.rename'), 'R')}
+      {duplicate && item('duplicate', ICON.copy, t('action.duplicate'))}
       {item('copy', ICON.link, t('action.copy'), 'C')}
       {item('share', ICON.share, t('action.share'), 'S')}
       {move &&
@@ -621,7 +625,7 @@ function ToastBar() {
   const open = usePage((s) => s.open);
   useEffect(() => {
     if (toast === null || toast.imported) return;
-    const timer = setTimeout(dismiss, toast.undo || toast.kind === 'error' ? 10_000 : 4_000);
+    const timer = setTimeout(dismiss, toast.undo || toast.copy || toast.kind === 'error' ? 10_000 : 4_000);
     return () => clearTimeout(timer);
   }, [toast, dismiss]);
   if (toast === null) return null;
@@ -637,6 +641,11 @@ function ToastBar() {
       {toast.imported && (
         <button type="button" className="oa-toast-undo" data-testid="open-import" onClick={() => void open(toast.imported!)}>
           {t('importLink.open')}
+        </button>
+      )}
+      {toast.copy && (
+        <button type="button" className="oa-toast-undo" data-testid="open-copy" onClick={() => void open(toast.copy!)}>
+          {t('toast.open')}
         </button>
       )}
       {toast.undo && (
@@ -1011,7 +1020,7 @@ export function ArtifactsPage({ canCreate, theme, platform, searchButton = true,
     if (scroller.current) scroller.current.scrollTop = 0;
   }, [inSettings, inGallery, folderAt, allOpen]);
   const {
-    reload, watchEvents, watchThumbnails, setFilters, setQuery, setLayout, openDialog, closeDialog, open, create, begin, endStart, pin, rename, copyLink, share, remove,
+    reload, watchEvents, watchThumbnails, setFilters, setQuery, setLayout, openDialog, closeDialog, open, create, begin, endStart, pin, rename, copyLink, duplicate, share, remove,
     openFolder, openFolderDialog, closeFolderDialog, createFolder, renameFolder, pinFolder, removeFolder, move, copyFolderLink, shareFolder, confirmMove, cancelMove,
     describeFolder, setFolderHome, setFolderFollow, setFolderDesignSystem, setDesignDefault, setExcluded, folderFromProject,
   } = usePage((s) => s);
@@ -1953,6 +1962,7 @@ export function ArtifactsPage({ canCreate, theme, platform, searchButton = true,
           artifact={actionsFor}
           t={t}
           onClose={closePopup}
+          duplicate={typeof api.duplicate === 'function'}
           extra={cardActions}
           template={
             <TemplateMenuItems
@@ -2015,6 +2025,7 @@ export function ArtifactsPage({ canCreate, theme, platform, searchButton = true,
           act={(what) => {
             setPopup(null);
             if (what === 'pin') void pin(actionsFor, !actionsFor.pinned);
+            else if (what === 'duplicate') void duplicate(actionsFor);
             else if (what === 'copy') void copyLink(actionsFor);
             else if (what === 'share') void share(actionsFor);
             else {

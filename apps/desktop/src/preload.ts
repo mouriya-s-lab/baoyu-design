@@ -190,6 +190,7 @@ const desktop: DesktopBridge = {
     update: (id, patch) => invoke('library:update')(String(id), { ...patch }),
     remove: (id) => invoke('library:remove')(String(id)),
     restore: (trash) => invoke('library:restore')(String(trash)),
+    duplicate: (id) => invoke('library:duplicate')(String(id)),
     importLink: (url) => invoke('library:import-link')(String(url)),
     designDefault: (id, on) => invoke('library:design-default')(String(id), on === true),
     create: (type, title, folderId, start) =>

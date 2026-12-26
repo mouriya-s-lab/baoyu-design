@@ -7,7 +7,8 @@ import type { TestProfile } from './lib/env.ts';
 /**
  * The window's own page, driven over DevTools with the window never shown: the home page lists the library (made
  * through the Library API), a card opens its tab, the sidebar's recent and pinned lists follow the library, a rename
- * reaches the sidebar and the tab, a delete takes it away and Undo brings it back, the new-artifact dialog makes a
+ * reaches the sidebar and the tab, a delete takes it away and Undo brings it back, Duplicate lists a copy with files of
+ * its own and opens no tab, the new-artifact dialog makes a
  * blank doc that opens in its editor (typing reaches its folder) and an empty design that opens on the Shell's
  * hand-to-an-agent prompt, back and forward go over the tabs, the sidebar collapses (and stays so in the app's
  * settings), Search brings the library forward with its search field focused, the daemon's token is nowhere the
@@ -174,6 +175,21 @@ describe('the home page, the sidebar and the tab bar', () => {
     await run<boolean>(`document.querySelector('.oa-toast-undo').click(), true`);
     assert.ok(await waitFor(`!!(${card('Harbour plan')})`), 'Undo did not bring it back');
     assert.ok(await until(async () => (await sidebarTitles('recent')).includes('Harbour plan'), 10_000), 'the sidebar did not get it back');
+  });
+
+  it('Duplicate lists the copy beside its original, on the home page and in the sidebar, and opens no tab by itself', T, async () => {
+    const tabs = (await state()).tabs.map((t) => t.id);
+    await menu('Harbour plan', 'Duplicate');
+    assert.ok(await waitFor(`!!(${card('Harbour plan (copy)')})`, 30_000), await run<string>('document.body.innerText'));
+    assert.ok(await waitFor(`!!document.querySelector('[data-testid=open-copy]')`), 'the notice offers no Open');
+    assert.ok(await until(async () => (await sidebarTitles('recent')).includes('Harbour plan (copy)'), 10_000), js(await sidebarTitles('recent')));
+    assert.deepEqual((await state()).tabs.map((t) => t.id), tabs);
+    const id = await run<string>(`${card('Harbour plan (copy)')}.dataset.artifact`);
+    const copy = await library(daemonState(profile), `artifact?id=${id}`);
+    assert.notEqual(copy.root, made.harbour.root);
+    assert.equal(dirname(copy.root), dirname(made.harbour.root));
+    await library(daemonState(profile), 'artifacts.delete', { id });
+    assert.ok(await waitFor(`!(${card('Harbour plan (copy)')})`), 'the deleted copy stayed');
   });
 
   it('the new-artifact dialog makes a blank doc that opens in its editor, and what is typed reaches its folder', T, async () => {

@@ -46,6 +46,7 @@ export const pageApi: PageApi = {
   update: (id, patch) => unwrap(bridge().library.update(id, patch)),
   remove: (id) => unwrap(bridge().library.remove(id)),
   restore: (trash) => unwrap(bridge().library.restore(trash)),
+  duplicate: (id) => unwrap(bridge().library.duplicate(id)),
   importLink: (link) => unwrap(bridge().library.importLink(link)),
   designDefault: async (id, on) => void (await unwrap(bridge().library.designDefault(id, on))),
   saveThumbnail: (id, version, jpeg) => unwrap(bridge().library.saveThumbnail(id, version, new Uint8Array(jpeg))),

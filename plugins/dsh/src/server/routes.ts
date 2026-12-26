@@ -216,6 +216,10 @@ export function registerRoutes(routes: RouteRegistry, options: RouteOptions = {}
     return json(pageView(await api<ArtifactView>(LIBRARY_ROUTES.restore, { body: { id: param(request, 'trash') } })));
   });
 
+  route(PATHS.duplicate, ['POST'], async (request) => {
+    return json(pageView(await api<ArtifactView>(LIBRARY_ROUTES.duplicate, { body: { id: param(request, 'id') } })));
+  });
+
   route(PATHS.designDefault, ['POST'], async (request) => {
     const input = (await request.json().catch(() => null)) as { on?: unknown } | null;
     await api<object>(LIBRARY_ROUTES.designSystemsDefault, { body: { id: param(request, 'id'), level: 'you', on: input?.on === true } });

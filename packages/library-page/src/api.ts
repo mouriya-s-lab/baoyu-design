@@ -18,6 +18,11 @@ export interface PageApi {
   update(id: string, patch: { title?: string; pinned?: boolean }): Promise<PageArtifact>;
   remove(id: string): Promise<DeleteAnswer>;
   restore(trash: string): Promise<PageArtifact>;
+  /**
+   * Copies an artifact, its files too, and answers with the copy, filed in the library folder the original is in
+   * (the `artifacts.duplicate` route). Without it a card's menu has no Duplicate.
+   */
+  duplicate?(id: string): Promise<PageArtifact>;
   saveThumbnail(id: string, version: string, jpeg: Uint8Array): Promise<string | null>;
   /** The thumbnail's address, for an `<img>`; `dark`: the one its page names for the dark scheme. */
   thumbnailUrl(id: string, version: string, scheme?: 'dark'): string;

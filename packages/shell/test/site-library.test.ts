@@ -110,6 +110,7 @@ describe('site library: routes', () => {
     await api.restore('art_1');
     assert.deepEqual(bodyOf(calls[3]!), { id: 'art_1' });
     for (const call of calls.slice(1)) assert.equal(call.init?.method, 'POST');
+    assert.equal(api.duplicate, undefined, 'a site has no route that copies an artifact');
     assert.equal(await api.preview('art_1'), null);
     assert.equal(await api.saveThumbnail('art_1', 'v1', new Uint8Array()), null);
   });

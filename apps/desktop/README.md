@@ -667,7 +667,7 @@ npm run test:electron # builds, then runs Electron tests sequentially
   refused, a slide's YouTube player is let in, a page's full screen covers the window and ends when another tab comes
   forward), `--open`, and the refusal of port 4800 and the default home.
 - `home.test.ts`: the sidebar, the tab bar and the home page in the running app: the list and its live updates,
-  opening a card, pin and fold, rename, delete and undo, the new dialog (a blank doc whose typing reaches its folder,
+  opening a card, pin and fold, rename, delete and undo, Duplicate, the new dialog (a blank doc whose typing reaches its folder,
   an empty design with the Shell's prompt, a failed create that says why), the tab bar's + menu (its types, then Import
   from link…, which opens the home tab's dialog with the keyboard in its input; the home page's heading has no button
   for it; Folder first), back and forward, folding the sidebar,

@@ -1103,6 +1103,21 @@ describe('what the home page may ask', () => {
     }
   });
 
+  it('Duplicate posts the id to artifacts.duplicate and answers with the copy', async () => {
+    const sent: { url: string; auth: string | null; method?: string; body: unknown }[] = [];
+    const fetchImpl: typeof fetch = async (url, init) => {
+      sent.push({ url: String(url), auth: new Headers(init?.headers).get('Authorization'), method: init?.method, body: JSON.parse(String(init?.body)) });
+      return new Response(JSON.stringify({ id: 'art_copy', title: 'Copy of Q3', type: 'slides', root: '/x/q3-copy', createdAt: '2026-12-01T00:00:00Z' }), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    const client = libraryClient({ state: () => ({ url: 'http://127.0.0.1:4891', token: 'secret' }), fetchImpl });
+    const made = await client.duplicate('art_q3');
+    assert.deepEqual([made.id, made.title, made.root], ['art_copy', 'Copy of Q3', '/x/q3-copy']);
+    assert.deepEqual(sent, [{ url: 'http://127.0.0.1:4891/api/open-artifacts.artifacts.duplicate', auth: 'Bearer secret', method: 'POST', body: { id: 'art_q3' } }]);
+  });
+
   it("Import from link posts the url to artifacts.import and answers with the copy; a failure keeps the daemon's code, and so does the bridge's answer", async () => {
     const link = 'https://openartifacts.net/a/abcdefghij0123456789/copy';
     const sent: { url: string; auth: string | null; method?: string; body?: BodyInit | null }[] = [];

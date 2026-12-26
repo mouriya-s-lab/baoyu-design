@@ -51,6 +51,7 @@ export interface LibraryResponses {
   artifact: ArtifactView;
   'artifacts.update': ArtifactView;
   'artifacts.restore': ArtifactView;
+  'artifacts.duplicate': ArtifactView;
   'artifacts.delete': { deleted?: string; folderKept?: string };
   'artifacts.create': ArtifactView & { files?: string[] };
   'artifacts.source': StartFileResult;
@@ -508,6 +509,10 @@ export function libraryClient({ state, fetchImpl = fetch }: { state: () => { url
     async restore(trash: string) {
       if (typeof trash !== 'string' || !TRASH_NAME.test(trash)) throw new LibraryError('not a trash entry');
       return pageView(await call(LIBRARY_ROUTES.restore, { body: { id: trash } }), HARNESS);
+    },
+    /** Copies an artifact, its files too, beside the original (`artifacts.duplicate`). */
+    async duplicate(id: string) {
+      return pageView(await call(LIBRARY_ROUTES.duplicate, { body: { id } }), HARNESS);
     },
     /**
      * A new artifact of `type`: started blank when the type is one that goes straight to its editor; in `folder`

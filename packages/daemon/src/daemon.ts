@@ -10,7 +10,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { appendFileSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, watch, writeFileSync, writeSync, closeSync, type Dirent, type FSWatcher } from 'node:fs';
+import { appendFileSync, copyFileSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, watch, writeFileSync, writeSync, closeSync, type Dirent, type FSWatcher } from 'node:fs';
 import { cp } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { userInfo } from 'node:os';
@@ -2779,7 +2779,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
       if (workspace) await this.openPage(record);
       const copy = await this.servers.call<{ root: string; name: string }>(type, 'POST', TYPE_SERVER_ROUTES.actions + 'duplicate',
         { root: source, id: record.id, args: { name: name ?? (record.title.slice(0, 249) + ' (copy)') } }, undefined, ACTION_CALL_MS);
-      return this.store.create({ ...inherited, root: copy.root, title: copy.name });
+      return this.withThumbnailOf(record, this.store.create({ ...inherited, root: copy.root, title: copy.name }));
     }
     // In a workspace-confined daemon the copy stays in the same workspace (next to the original, or inside it when the
     // original is the workspace itself), and nothing is copied through a link that leads out of the original.
@@ -2809,7 +2809,27 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         ...(files ? { dereference: true, filter: (path: string) => { files.resolve(path); return true; } } : {}),
       });
     }
-    return this.store.create({ ...inherited, root, title: `Copy of ${record.title}`.slice(0, 200) });
+    return this.withThumbnailOf(record, this.store.create({ ...inherited, root, title: `Copy of ${record.title}`.slice(0, 200) }));
+  }
+
+  /**
+   * Gives a new copy the original's pictures, so its card shows one at once: the one the person chose, and the captured
+   * one (as current for the copy as it was for the original, so a page that takes pictures knows whether to take it
+   * again). A copy without them is as good.
+   */
+  private withThumbnailOf(record: ArtifactRecord, copy: ArtifactRecord): ArtifactRecord {
+    try {
+      if (this.pickedAt(record.id) !== null) this.pickThumbnail(copy.id, readFileSync(this.pickedFile(record.id)));
+      const v = this.thumbnailOf(record);
+      if (v && existsSync(this.thumbnailFile(record.id))) {
+        copyFileSync(this.thumbnailFile(record.id), this.thumbnailFile(copy.id));
+        const meta = readJson<Record<string, unknown>>(join(files.thumbnails(), `${record.id}.json`), {});
+        writeJson(join(files.thumbnails(), `${copy.id}.json`), { ...meta, v: v === this.contentAt(record) ? this.contentAt(copy) : v });
+      }
+    } catch (error) {
+      this.log(`no thumbnail for ${copy.id}, the copy of ${record.id}: ${(error as Error)?.message ?? error}`);
+    }
+    return copy;
   }
 
   private thumbnailFile(id: string): string {

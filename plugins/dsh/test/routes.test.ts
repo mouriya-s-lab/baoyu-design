@@ -249,6 +249,18 @@ describe('routes', () => {
     assert.deepEqual(JSON.parse(seen[1]!.body.toString()), { id: 'trash-1' });
   });
 
+  it('duplicates an artifact: the copy in the page shape, or the words of what went wrong', async () => {
+    answers['/api/open-artifacts.artifacts.duplicate'] = () => ({ status: 201, json: artifact('a2', { title: 'Copy of Artifact a1' }) });
+    const { call } = routesWith(TOKEN);
+    const copy = (await (await call(PATHS.duplicate, { method: 'POST', query: { id: 'a1' } })).json()) as { id: string; title: string; viewUrl: string };
+    assert.deepEqual([copy.id, copy.title, copy.viewUrl], ['a2', 'Copy of Artifact a1', 'http://127.0.0.1:4100/a/a2/']);
+    assert.deepEqual(JSON.parse(seen[0]!.body.toString()), { id: 'a1' });
+    answers = {};
+    const gone = await call(PATHS.duplicate, { method: 'POST', query: { id: 'a1' } });
+    assert.equal(gone.status, 404);
+    assert.equal(((await gone.json()) as { error: string }).error, 'No such thing.');
+  });
+
   it('saves a thumbnail as JPEG bytes and answers with its version', async () => {
     answers['/api/open-artifacts.artifacts.thumbnail'] = (s) =>
       s.method === 'POST' ? { json: { thumbnail: `/api/open-artifacts.artifacts.thumbnail?id=${s.query.id}&v=${s.query.v}` } } : { status: 404, json: {} };
